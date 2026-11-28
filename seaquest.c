@@ -9,23 +9,39 @@
 #include <time.h>
 
 
+typedef struct Weapon {
+	int fire_cooldown; // Quadros restantes ate o proximo disparo permitido.
+	int ammo;          // Quantidade atual de torpedos disponiveis.
+	int ammo_recharge; // Quadros acumulados para recuperar uma unidade de municao.
+} Weapon;
+
 typedef struct Sub {
 	float x, y;
 	float vel;	
 	int dir_x;
 	int dir_y;
+	int facing_dir;    // Direcao horizontal para onde o submarino esta apontando (1 ou -1).
 	float oxygen;
 	int invulnerability;
 	ALLEGRO_COLOR color;
+	Weapon weapon;
 } Sub;
 
 typedef struct Diver {
 	float x,y;
 	int dir_x;
 	float vel;
-	int foe; // Indicador reservado para diferenciar mergulhadores e inimigos.
+	int foe;
 	ALLEGRO_COLOR color;
 } Diver;
+
+typedef struct Shot {
+	float x, y;
+	float vel;
+	int dir_x;
+	int active;
+	ALLEGRO_COLOR color;
+} Shot;
 
 
 /* Frequencia de atualizacao do jogo, em quadros por segundo.
@@ -41,10 +57,23 @@ const float SUB_VEL_ABOVE = 5;
 const float SUB_VEL_SHALLOW = 2.7;
 const float SUB_VEL_SEA = 0.5;
 
-/* Constantes reservadas para a implementacao dos objetos e do oxigenio.*/
+/* Configuracoes do sistema de tiros e municao. */
+#define MAX_SHOTS 2
+
+const int SHOT_WIDTH = 14;
+const int SHOT_HEIGHT = 5;
+const float SHOT_VEL = 6.0;
+const int SHOT_COOLDOWN = 60;
+const int AMMO_RECHARGE = 120; 
+
+int MAX_AMMO = 4;
+
+/* Constantes para os mergulhadores */
 #define NUM_DIVERS 12
 const int DIVER_WIDTH = 8;
 const int DIVER_HEIGHT = 3;
+
+/* Constantes para as configuracoes do oxigenio  */
 const int MAX_OXYGEN = 12;
 const float OXYGEN_CONSUMPTION = 1.0;
 const float OXYGEN_RECHARGE = 2.0;
@@ -83,11 +112,8 @@ void initGlobalVars() {
 
 
 /**
- * @brief Desenha o fundo azul, a faixa superior cinza e a pontuacao.
- * @param sub Estado do submarino; parametro ainda nao utilizado aqui.
- *
- * @note O vetor text_score comporta somente tres caracteres numericos
- *       e o terminador '\0'; o codigo original usa sprintf sem limite.
+ * @brief Desenha o fundo azul, a faixa superior cinza e os indicadores da partida.
+ * @param sub Estado atual do submarino para exibir oxigenio e municao.
  */
 void drawScenario(Sub sub) {
     al_clear_to_color(SEA_COLOR);   
@@ -100,7 +126,12 @@ void drawScenario(Sub sub) {
 	char text_lives[14];
 	ALLEGRO_COLOR cor_vidas = (LIVES <= 1) ? al_map_rgb(255, 90, 90) : al_map_rgb(255, 255, 255);
 	snprintf(text_lives, sizeof(text_lives), "LIVES: %d", LIVES);
-	al_draw_text(size_32, cor_vidas, 380, 10, 0, text_lives);
+	al_draw_text(size_32, cor_vidas, 240, 10, 0, text_lives);
+
+	char text_ammo[16];
+	ALLEGRO_COLOR cor_municao = (sub.weapon.ammo == 0) ? al_map_rgb(255, 90, 90) : al_map_rgb(255, 230, 100);
+	snprintf(text_ammo, sizeof(text_ammo), "AMMO: %d/%d", sub.weapon.ammo, MAX_AMMO);
+	al_draw_text(size_32, cor_municao, 450, 10, 0, text_ammo);
 
     // Dimensoes da barra de oxigenio
     float bar_x = 700.0;
@@ -116,11 +147,18 @@ void drawScenario(Sub sub) {
 }
 
 /**
- * @brief Inicializa posicao, velocidade, direcoes, oxigenio e cor.
+ * @brief Inicializa os atributos do sistema de armas.
+ * @param weapon Ponteiro para o sistema de armas a ser inicializado.
+ */
+void initWeapon(Weapon *weapon) {
+	weapon->fire_cooldown = 0;
+	weapon->ammo = MAX_AMMO;
+	weapon->ammo_recharge = 0;
+}
+
+/**
+ * @brief Inicializa posicao, velocidade, direcoes, oxigenio e cor do submarino.
  * @param sub Ponteiro para o submarino a ser inicializado.
- *
- * O submarino comeca no limite da faixa superior, com velocidade
- * SUB_VEL_ABOVE, sem movimento e com o reservatorio cheio.
  */
 void initSub(Sub *sub) {
 	sub->x = 0;
@@ -128,6 +166,8 @@ void initSub(Sub *sub) {
 	sub->vel = SUB_VEL_ABOVE;
 	sub->dir_x = 0;
 	sub->dir_y = 0;
+	sub->facing_dir = 1;
+	initWeapon(&sub->weapon);
 	sub->oxygen = MAX_OXYGEN;
 	sub->invulnerability = 0;
 	sub->color = al_map_rgb(230, 230, 0);
@@ -141,7 +181,7 @@ int randInt(int min, int max) {
 }
 
 /**
- * @brief Inicializa um unico objeto circular verde.
+ * @brief Inicializa um unico objeto do oceano.
  * @param diver Ponteiro para o objeto a ser inicializado.
  */
 void initDiver(Diver *diver) {
@@ -166,12 +206,28 @@ void initDiver(Diver *diver) {
 }
 
 /**
+ * @brief Inicializa todos os tiros do vetor como inativos.
+ * @param shots Vetor de tiros a ser inicializado.
+ */
+void initShots(Shot shots[]) {
+	for (int i = 0; i < MAX_SHOTS; i++) {
+		shots[i].active = 0;
+		shots[i].x = 0;
+		shots[i].y = 0;
+		shots[i].vel = SHOT_VEL;
+		shots[i].dir_x = 1;
+		shots[i].color = al_map_rgb(255, 255, 100);
+	}
+}
+
+/**
  * @brief Desenha o submarino como um retangulo preenchido arredondado.
  * @param sub Estado utilizado para obter a posicao e a cor do desenho.
- *
- * As dimensoes sao definidas pelas constantes SUB_WIDTH e SUB_HEIGHT.
  */
 void drawSub(Sub sub) {
+	if (sub.invulnerability > 0 && (sub.invulnerability / 8) % 2 == 0) {
+		return;
+	}
 
 	al_draw_filled_rounded_rectangle(sub.x, sub.y, sub.x+SUB_WIDTH, sub.y+SUB_HEIGHT, SUB_WIDTH/3, SUB_HEIGHT/3, sub.color);
 
@@ -189,17 +245,18 @@ int isAboveSea(float pos_y) {
  */
 void updateSpeed(Sub *s) {
 	// Calcula centro do submarino em y
-    float center_y = s->y + SUB_HEIGHT / 2.0f;
+    float center_y = s->y + SUB_HEIGHT / 2.0;
 
     if (isAboveSea(center_y)) {
         s->vel = SUB_VEL_ABOVE;
         return;
     }
 
-    float p = (center_y - SEA_LEVEL) / ((SCREEN_H - SUB_HEIGHT / 2.0f) - SEA_LEVEL);
+    float p = (center_y - SEA_LEVEL) / ((SCREEN_H - SUB_HEIGHT / 2.0) - SEA_LEVEL);
 
     s->vel = SUB_VEL_SHALLOW - p * (SUB_VEL_SHALLOW - SUB_VEL_SEA);
 }
+
 /**
  * @brief Restringe a posição do submarino aos limites da tela.
  */
@@ -230,13 +287,53 @@ void updateSub(Sub *s) {
 	screenLimit(s);
 }
 
+/**
+ * @brief Atualiza a direcao de apontamento e o temporizador de disparo do submarino.
+ */
+void updateSubCombatState(Sub *s) {
+	if (s->dir_x != 0) {
+		s->facing_dir = s->dir_x;
+	}
+
+	if (s->weapon.fire_cooldown > 0) {
+		s->weapon.fire_cooldown--;
+	}
+}
 
 /**
- * @brief Desenha o objeto como um circulo preenchido.
- * @param diver Objeto que fornece centro e cor do circulo.
- *
- * O raio do circulo e fixo em 10 pixels; DIVER_WIDTH e
- * DIVER_HEIGHT ainda nao sao utilizados no desenho.
+ * @brief Dispara um torpedo se o submarino estiver submerso, tiver municao,
+ * nao estiver em cooldown e houver slot livre na tela.
+ */
+void fireShot(Shot shots[], Sub *sub) {
+	// Nao permite disparar na superficie, sem municao ou durante o cooldown
+	if (isAboveSea(sub->y + (SUB_HEIGHT / 2.0)) || sub->weapon.ammo <= 0 || sub->weapon.fire_cooldown > 0) {
+		return;
+	}
+
+	for (int i = 0; i < MAX_SHOTS; i++) {
+		if (!shots[i].active) {
+			shots[i].active = 1;
+			shots[i].dir_x = sub->facing_dir;
+			shots[i].vel = SHOT_VEL;
+			shots[i].y = sub->y + (SUB_HEIGHT / 2.0) - (SHOT_HEIGHT / 2.0);
+			shots[i].color = al_map_rgb(255, 255, 100);
+
+			if (shots[i].dir_x > 0) {
+				shots[i].x = sub->x + SUB_WIDTH;
+			} else {
+				shots[i].x = sub->x - SHOT_WIDTH;
+			}
+
+			sub->weapon.ammo--;
+			sub->weapon.fire_cooldown = SHOT_COOLDOWN;
+			break;
+		}
+	}
+}
+
+
+/**
+ * @brief Desenha o objeto como um circulo ou retangulo preenchido.
  */
 void drawDiver(Diver diver) {
 	if (!diver.foe) {
@@ -252,6 +349,23 @@ void drawDiver(Diver diver) {
 }
 
 /**
+ * @brief Desenha todos os tiros ativos na tela.
+ */
+void drawShots(Shot shots[]) {
+	for (int i = 0; i < MAX_SHOTS; i++) {
+		if (shots[i].active) {
+			al_draw_filled_rectangle(
+				shots[i].x,
+				shots[i].y,
+				shots[i].x + SHOT_WIDTH,
+				shots[i].y + SHOT_HEIGHT,
+				shots[i].color
+			);
+		}
+	}
+}
+
+/**
  * @brief Verifica se o objeto ultrapassou completamente os limites laterais da tela.
  */
 int isObjectOutOfBounds(Diver *d) {
@@ -264,7 +378,7 @@ int isObjectOutOfBounds(Diver *d) {
 }
 
 /**
- * @brief Desloca um unico objeto horizontalmente para a direita.
+ * @brief Desloca um unico objeto horizontalmente.
  */
 void updateDiver(Diver *diver) {
 	diver->x += diver->dir_x * diver->vel;
@@ -272,6 +386,17 @@ void updateDiver(Diver *diver) {
 	if(isObjectOutOfBounds(diver)) {
 		initDiver(diver);
 	}
+}
+
+/**
+ * @brief Verifica se ocorreu colisao entre dois retangulos alinhados aos eixos.
+ */
+int rectCollision(float a_left, float a_top, float a_right, float a_bottom,
+                  float b_left, float b_top, float b_right, float b_bottom) {
+	if (a_right < b_left || a_left > b_right || a_bottom < b_top || a_top > b_bottom) {
+		return 0;
+	}
+	return 1;
 }
 
 /**
@@ -292,12 +417,7 @@ int colisionDetected(Sub s, Diver d) {
         float obj_top = d.y - FOE_HEIGTH / 2;
         float obj_bottom = d.y + FOE_HEIGTH / 2;
 
-        // Verificar se NÃO há colisão
-        if (sub_right < obj_left || sub_left > obj_right || sub_bottom < obj_top || sub_top > obj_bottom) {   
-            return 0; 
-        }
-
-        return 1;
+        return rectCollision(sub_left, sub_top, sub_right, sub_bottom, obj_left, obj_top, obj_right, obj_bottom);
     } else {
         // Mergulhador (Círculo)
         float radius = 10.0;
@@ -323,16 +443,78 @@ int colisionDetected(Sub s, Diver d) {
 }
 
 /**
- * @brief Atualiza o oxigenio do submarino conforme sua posicao em relacao a superficie.
+ * @brief Move os tiros ativos e desativa aqueles que saem da tela.
+ */
+void updateShotMovement(Shot shots[]) {
+	for (int i = 0; i < MAX_SHOTS; i++) {
+		if (!shots[i].active) {
+			continue;
+		}
+
+		shots[i].x += shots[i].dir_x * shots[i].vel;
+
+		if (shots[i].x + SHOT_WIDTH < 0 || shots[i].x > SCREEN_W) {
+			shots[i].active = 0;
+		}
+	}
+}
+
+/**
+ * @brief Verifica colisoes entre tiros ativos e inimigos visiveis na tela.
+ */
+void checkShotCollisions(Shot shots[], Diver divers[], int *score) {
+	for (int i = 0; i < MAX_SHOTS; i++) {
+		if (!shots[i].active) {
+			continue;
+		}
+
+		float s_left = shots[i].x;
+		float s_right = shots[i].x + SHOT_WIDTH;
+		float s_top = shots[i].y;
+		float s_bottom = shots[i].y + SHOT_HEIGHT;
+
+		for (int j = 0; j < NUM_DIVERS; j++) {
+			if (divers[j].foe == 1) {
+				float f_left = divers[j].x;
+				float f_right = divers[j].x + FOE_WIDTH;
+				float f_top = divers[j].y - FOE_HEIGTH / 2;
+				float f_bottom = divers[j].y + FOE_HEIGTH / 2;
+
+				// So permite atingir inimigos que ja entraram na area visivel
+				if (f_right < 0 || f_left > SCREEN_W) {
+					continue;
+				}
+
+				if (rectCollision(s_left, s_top, s_right, s_bottom,f_left, f_top, f_right, f_bottom)) {
+					shots[i].active = 0;
+					(*score)++;
+					initDiver(&divers[j]);
+					break;
+				}
+			}
+		}
+	}
+}
+
+/**
+ * @brief Atualiza movimento, limites laterais e colisoes de todos os tiros.
+ */
+void updateShots(Shot shots[], Diver divers[], int *score) {
+	updateShotMovement(shots);
+	checkShotCollisions(shots, divers, score);
+}
+
+/**
+ * @brief Atualiza o oxigenio do submarino conforme sua posicao.
  */
 void updateOxygen(Sub *s) {
     if (isAboveSea(s->y + (SUB_HEIGHT / 2))) {
         // Reabastece oxigenio gradualmente enquanto estiver na superficie
-        s->oxygen += (OXYGEN_RECHARGE / FPS);
+        s->oxygen += OXYGEN_RECHARGE / FPS;
 
-		if(s->oxygen > MAX_OXYGEN)
-			s->oxygen = MAX_OXYGEN;
- 
+        if (s->oxygen > MAX_OXYGEN) {
+            s->oxygen = MAX_OXYGEN;
+        }
     } else {
         // Consome oxigenio gradualmente enquanto submerso
         s->oxygen -= OXYGEN_CONSUMPTION / FPS;
@@ -342,22 +524,56 @@ void updateOxygen(Sub *s) {
     }
 }
 
-void drawGame(Sub sub, Diver divers[]) {
+/**
+ * @brief Recarrega uma unidade de municao a cada dois segundos na superficie.
+ */
+void updateAmmo(Sub *s) {
+    if (!isAboveSea(s->y + (SUB_HEIGHT / 2.0))) {
+        s->weapon.ammo_recharge = 0;
+        return;
+    }
+
+    if (s->weapon.ammo >= MAX_AMMO) {
+        s->weapon.ammo = MAX_AMMO;
+        s->weapon.ammo_recharge = 0;
+        return;
+    }
+
+    s->weapon.ammo_recharge++;
+
+    if (s->weapon.ammo_recharge >= AMMO_RECHARGE) {
+        s->weapon.ammo++;
+        s->weapon.ammo_recharge = 0;
+    }
+}
+
+void drawGame(Sub sub, Diver divers[], Shot shots[]) {
 	drawScenario(sub);
 	drawSub(sub);
+	drawShots(shots);
 			
 	for(int i = 0; i < NUM_DIVERS; i++) {
 		drawDiver(divers[i]);
 	}
 } 
 
-void updateGame(Sub *sub, Diver divers[], int *score, int *playing, int *lives) {
+void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score, int *playing, int *lives) {
 	updateSub(sub);
+	updateSubCombatState(sub);
 	updateOxygen(sub);
 
-	if(sub->oxygen <= 0.0) {
+	if (sub->oxygen <= 0.0) {
 		*playing = 0;
+		return;
 	}
+
+	updateAmmo(sub);
+
+	if (firing) {
+		fireShot(shots, sub);
+	}
+
+	updateShots(shots, divers, score);
 
 	if(sub->invulnerability > 0) {
 		sub->invulnerability--;
@@ -391,11 +607,10 @@ void updateGame(Sub *sub, Diver divers[], int *score, int *playing, int *lives) 
  * @brief Inicializa a Allegro e executa o laco principal do jogo.
  *
  * Inicializa os modulos graficos, o temporizador, a janela, o teclado
- * e a fila de eventos. Cria um Sub e um Diver. A cada evento do timer,
- * desenha o cenario, atualiza as duas posicoes e apresenta o quadro.
- * As teclas W, A, S e D controlam a direcao; fechar a janela encerra
- * o laco. Ao terminar, apresenta uma tela com a pontuacao corrente.
- *
+ * e a fila de eventos. Cria um Sub e os objetos do oceano. A cada evento
+ * do timer, desenha o cenario, atualiza as posicoes e apresenta o quadro.
+ * As teclas W, A, S e D controlam a direcao; SPACE dispara torpedos;
+ * fechar a janela encerra o laco. Ao terminar, apresenta a tela final.
  *
  * @param argc Quantidade de argumentos de linha de comando (nao usada).
  * @param argv Vetor de argumentos de linha de comando (nao usado).
@@ -489,10 +704,14 @@ int main(int argc, char **argv){
 	initSub(&sub);
 
 	Diver diver[NUM_DIVERS];
-	
 	for(i = 0; i < NUM_DIVERS; i++) {
 		initDiver(&diver[i]);
 	}
+
+	Shot shots[MAX_SHOTS];
+	initShots(shots);
+
+	int space_held = 0;
 
 	// Inicia a emissao de eventos periodicos pelo temporizador.
 	al_start_timer(timer);
@@ -506,13 +725,13 @@ int main(int argc, char **argv){
 		// A cada evento do temporizador, atualiza e desenha um quadro.
 		if(ev.type == ALLEGRO_EVENT_TIMER) {
 
-			updateGame(&sub, diver, &SCORE, &playing, &LIVES);
-			drawGame(sub, diver);
+			updateGame(&sub, diver, shots, space_held, &SCORE, &playing, &LIVES);
+			drawGame(sub, diver, shots);
 
 			// Apresenta na janela o quadro que acabou de ser desenhado.
 			al_flip_display();
 
-			// Se o jogo terminou por colisao, mostra a situacao final por 2 segundos.
+			// Se o jogo terminou por colisao ou oxigenio, mostra a situacao final por 2 segundos.
 			if (!playing) {
 				al_rest(2);
 			}
@@ -541,7 +760,11 @@ int main(int argc, char **argv){
 
 				case ALLEGRO_KEY_D:
 					sub.dir_x++;
-				break;	
+				break;
+
+				case ALLEGRO_KEY_SPACE:
+					space_held = 1;
+				break;
 			}
 		}			
 
@@ -565,7 +788,11 @@ int main(int argc, char **argv){
 
 				case ALLEGRO_KEY_D:
 					sub.dir_x--;
-				break;	
+				break;
+
+				case ALLEGRO_KEY_SPACE:
+					space_held = 0;
+				break;
 			}
 		}			
 

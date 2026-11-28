@@ -12,7 +12,7 @@
 typedef struct Weapon {
 	int fire_cooldown; // Quadros restantes ate o proximo disparo permitido.
 	int ammo;          // Quantidade atual de torpedos disponiveis.
-	int ammo_recharge; // Quadros acumulados para recuperar uma unidade de municao.
+	int ammo_recharge_frames; // Quadros acumulados para recuperar uma unidade de municao.
 } Weapon;
 
 typedef struct Sub {
@@ -44,64 +44,167 @@ typedef struct Shot {
 } Shot;
 
 
+
 /* Frequencia de atualizacao do jogo, em quadros por segundo.
  * As velocidades das estruturas sao medidas em pixels por quadro. */
 const float FPS = 60;
 
-/* Dimensoes da janela, tamanho do submarino e velocidades previstas. */
+/* Dimensoes da janela. */
 const int SCREEN_W = 960;
 const int SCREEN_H = 540;
+
+/* Configuracoes do submarino */
 const int SUB_HEIGHT = 20;
 const int SUB_WIDTH = 80;
 const float SUB_VEL_ABOVE = 5;
 const float SUB_VEL_SHALLOW = 2.7;
 const float SUB_VEL_SEA = 0.5;
 
-/* Configuracoes do sistema de tiros e municao. */
+/* Configuracoes dos mergulhadores */
+#define NUM_DIVERS 12
+const int DIVER_WIDTH = 8;
+const int DIVER_HEIGHT = 3;
+
+/* Dimensoes previstas para inimigos. */
+const int FOE_WIDTH = 32;
+const int FOE_HEIGTH = 14;
+
+/* Configuracoes do sistema de armas */
 #define MAX_SHOTS 2
 
 const int SHOT_WIDTH = 14;
 const int SHOT_HEIGHT = 5;
 const float SHOT_VEL = 6.0;
-const int SHOT_COOLDOWN = 60;
-const int AMMO_RECHARGE = 120; 
+const int SHOT_COOLDOWN_FRAMES = 60;
+const int AMMO_RECHARGE_FRAMES = 120; // 2 segundos a 60 FPS.
+const int MAX_AMMO = 4;
 
-int MAX_AMMO = 4;
-
-/* Constantes para os mergulhadores */
-#define NUM_DIVERS 12
-const int DIVER_WIDTH = 8;
-const int DIVER_HEIGHT = 3;
-
-/* Constantes para as configuracoes do oxigenio  */
+/* Configuracoes de oxigenio */
 const int MAX_OXYGEN = 12;
 const float OXYGEN_CONSUMPTION = 1.0;
 const float OXYGEN_RECHARGE = 2.0;
 
-/* Dimensoes previstas para inimigos; nao utilizadas nesta versao. */
-const int FOE_WIDTH = 32;
-const int FOE_HEIGTH = 14;
 
 /* Altura da faixa superior da tela e pontuacao corrente. */
 int SEA_LEVEL;
 int SCORE = 0;
 int LIVES = 3;
 
-/* Recursos globais: cores e fonte para a interface.
- * SKY_COLOR e as distancias maximas de colisao estao reservadas
- * para extensoes do projeto e ainda nao sao utilizadas. */
+/* Configuracoes Globais */
 ALLEGRO_COLOR SEA_COLOR;
 ALLEGRO_COLOR SKY_COLOR;
 ALLEGRO_FONT *size_32;
 float MAX_DIST_COLLISION_DIVER;
 float MAX_DIST_COLLISION_FOE;
 
+
+/* PROTOTIPOS DAS FUNCOES */
+
+/* Inicializacao */
+void initGlobalVars(void);
+void initWeapon(Weapon *weapon);
+void initSub(Sub *sub);
+void initDiver(Diver *diver);
+void initShots(Shot shots[]);
+
+/* Funcoes auxiliares */
+int randInt(int min, int max);
+int isAboveSea(float pos_y);
+int isObjectOutOfBounds(Diver *d);
+int rectCollision(float a_left, float a_top, float a_right, float a_bottom,
+                  float b_left, float b_top, float b_right, float b_bottom);
+
+/* Movimentacao */
+void updateSpeed(Sub *s);
+void screenLimit(Sub *s);
+void updateSub(Sub *s);
+void updateSubCombatState(Sub *s);
+void updateDiver(Diver *diver);
+
+/* Colisoes */
+int colisionDetected(Sub s, Diver d);
+
+/* Sistema de armas e tiros */
+void fireShot(Shot shots[], Sub *sub);
+void updateShotMovement(Shot shots[]);
+void checkShotCollisions(Shot shots[], Diver divers[], int *score);
+void updateShots(Shot shots[], Diver divers[], int *score);
+
+/* Gerenciamento de recursos */
+void updateOxygen(Sub *s);
+void updateAmmo(Sub *s);
+
+/* Desenho */
+void drawScenario(Sub sub);
+void drawSub(Sub sub);
+void drawDiver(Diver diver);
+void drawShots(Shot shots[]);
+void drawGame(Sub sub, Diver divers[], Shot shots[]);
+
+/* Atualizacao geral da partida */
+void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing,
+                int *score, int *playing, int *lives);
+
+/* Entrada do teclado */
+void handleKeyDown(int keycode, Sub *sub, int *space_held);
+void handleKeyUp(int keycode, Sub *sub, int *space_held);
+
+/* Recorde e tela final */
+int loadRecord(void);
+int updateRecord(int score, int *record);
+void drawEndScreen(int score, int record, int bateu_record);
+
+
+
+/* FUNCOES AUXILIARES */
+
+
+/**
+ * @brief Gera um numero inteiro aleatorio entre um valor maximo e um valor minimo
+ */
+int randInt(int min, int max) {
+    return min + rand() % (max - min + 1);
+}
+
+/**
+ * @brief Retorna 1 se a posição y estiver na superfície ou acima, e 0 caso contrário.
+ */
+int isAboveSea(float pos_y) {
+    return pos_y <= SEA_LEVEL;
+}
+
+/**
+ * @brief Verifica se o objeto ultrapassou completamente os limites laterais da tela.
+ */
+int isObjectOutOfBounds(Diver *d) {
+    if (d->dir_x > 0 && d->x > SCREEN_W + 50) {
+        return 1;
+    } else if (d->dir_x < 0 && d->x < -50) {
+        return 1; 
+    }
+    return 0;
+}
+
+/**
+ * @brief Verifica se ocorreu colisao entre dois retangulos alinhados aos eixos.
+ */
+int rectCollision(float a_left, float a_top, float a_right, float a_bottom,
+                  float b_left, float b_top, float b_right, float b_bottom) {
+	if (a_right < b_left || a_left > b_right || a_bottom < b_top || a_top > b_bottom) {
+		return 0;
+	}
+	return 1;
+}
+
+
+/* INICIALIZACAO */
+
+
 /**
  * @brief Inicializa o nivel da superficie, as cores e a fonte global.
  *
  * Define SEA_LEVEL como um sexto da altura da tela, define as cores
  * SEA_COLOR e SKY_COLOR e carrega a fonte "arial.ttf" no tamanho 32.
- * @note A funcao nao verifica se o carregamento da fonte teve sucesso.
  */
 void initGlobalVars() {
 	SEA_LEVEL = SCREEN_H/6;
@@ -110,55 +213,17 @@ void initGlobalVars() {
 	size_32 = al_load_font("arial.ttf", 32, 1);   
 }
 
-
-/**
- * @brief Desenha o fundo azul, a faixa superior cinza e os indicadores da partida.
- * @param sub Estado atual do submarino para exibir oxigenio e municao.
- */
-void drawScenario(Sub sub) {
-    al_clear_to_color(SEA_COLOR);   
-    al_draw_filled_rectangle(0, 0, SCREEN_W, SEA_LEVEL, al_map_rgb(70, 70, 70)); 
-
-    char text_score[14];
-    sprintf(text_score, "%d", SCORE);
-    al_draw_text(size_32, al_map_rgb(0, 200, 0), 10, 10, 0, text_score);
-
-	char text_lives[14];
-	ALLEGRO_COLOR cor_vidas = (LIVES <= 1) ? al_map_rgb(255, 90, 90) : al_map_rgb(255, 255, 255);
-	snprintf(text_lives, sizeof(text_lives), "LIVES: %d", LIVES);
-	al_draw_text(size_32, cor_vidas, 240, 10, 0, text_lives);
-
-	char text_ammo[16];
-	ALLEGRO_COLOR cor_municao = (sub.weapon.ammo == 0) ? al_map_rgb(255, 90, 90) : al_map_rgb(255, 230, 100);
-	snprintf(text_ammo, sizeof(text_ammo), "AMMO: %d/%d", sub.weapon.ammo, MAX_AMMO);
-	al_draw_text(size_32, cor_municao, 450, 10, 0, text_ammo);
-
-    // Dimensoes da barra de oxigenio
-    float bar_x = 700.0;
-    float bar_y = 18.0;
-    float bar_w = 220.0;
-    float bar_h = 22.0;
-
-    float ratio = sub.oxygen / MAX_OXYGEN;
-
-    al_draw_filled_rectangle(bar_x, bar_y, bar_x + bar_w, bar_y + bar_h, al_map_rgb(30, 30, 30));
-    al_draw_filled_rectangle(bar_x, bar_y, bar_x + bar_w * ratio, bar_y + bar_h, al_map_rgb(0, 180, 255));
-    al_draw_rectangle(bar_x, bar_y, bar_x + bar_w, bar_y + bar_h, al_map_rgb(255, 255, 255), 1.25);
-}
-
 /**
  * @brief Inicializa os atributos do sistema de armas.
- * @param weapon Ponteiro para o sistema de armas a ser inicializado.
  */
 void initWeapon(Weapon *weapon) {
 	weapon->fire_cooldown = 0;
 	weapon->ammo = MAX_AMMO;
-	weapon->ammo_recharge = 0;
+	weapon->ammo_recharge_frames = 0;
 }
 
 /**
  * @brief Inicializa posicao, velocidade, direcoes, oxigenio e cor do submarino.
- * @param sub Ponteiro para o submarino a ser inicializado.
  */
 void initSub(Sub *sub) {
 	sub->x = 0;
@@ -174,15 +239,7 @@ void initSub(Sub *sub) {
 }
 
 /**
- * @brief Gera um numero inteiro aleatorio entre um valor maximo e um valor minimo
- */
-int randInt(int min, int max) {
-    return min + rand() % (max - min + 1);
-}
-
-/**
  * @brief Inicializa um unico objeto do oceano.
- * @param diver Ponteiro para o objeto a ser inicializado.
  */
 void initDiver(Diver *diver) {
 	diver->dir_x = randInt(0, 1) ? 1 : -1;
@@ -207,7 +264,6 @@ void initDiver(Diver *diver) {
 
 /**
  * @brief Inicializa todos os tiros do vetor como inativos.
- * @param shots Vetor de tiros a ser inicializado.
  */
 void initShots(Shot shots[]) {
 	for (int i = 0; i < MAX_SHOTS; i++) {
@@ -220,25 +276,6 @@ void initShots(Shot shots[]) {
 	}
 }
 
-/**
- * @brief Desenha o submarino como um retangulo preenchido arredondado.
- * @param sub Estado utilizado para obter a posicao e a cor do desenho.
- */
-void drawSub(Sub sub) {
-	if (sub.invulnerability > 0 && (sub.invulnerability / 8) % 2 == 0) {
-		return;
-	}
-
-	al_draw_filled_rounded_rectangle(sub.x, sub.y, sub.x+SUB_WIDTH, sub.y+SUB_HEIGHT, SUB_WIDTH/3, SUB_HEIGHT/3, sub.color);
-
-}
-
-/**
- * @brief Retorna 1 se a posição y estiver na superfície ou acima, e 0 caso contrário.
- */
-int isAboveSea(float pos_y) {
-    return pos_y <= SEA_LEVEL;
-}
 
 /**
  * @brief Atualiza a velocidade do submarino dependendo da sua profundidade.
@@ -276,7 +313,6 @@ void screenLimit(Sub *s) {
 
 /**
  * @brief Atualiza a posicao do submarino de acordo com o teclado.
- * @param s Ponteiro para o submarino a ser atualizado.
  */
 void updateSub(Sub *s) {
 	updateSpeed(s);
@@ -301,83 +337,6 @@ void updateSubCombatState(Sub *s) {
 }
 
 /**
- * @brief Dispara um torpedo se o submarino estiver submerso, tiver municao,
- * nao estiver em cooldown e houver slot livre na tela.
- */
-void fireShot(Shot shots[], Sub *sub) {
-	// Nao permite disparar na superficie, sem municao ou durante o cooldown
-	if (isAboveSea(sub->y + (SUB_HEIGHT / 2.0)) || sub->weapon.ammo <= 0 || sub->weapon.fire_cooldown > 0) {
-		return;
-	}
-
-	for (int i = 0; i < MAX_SHOTS; i++) {
-		if (!shots[i].active) {
-			shots[i].active = 1;
-			shots[i].dir_x = sub->facing_dir;
-			shots[i].vel = SHOT_VEL;
-			shots[i].y = sub->y + (SUB_HEIGHT / 2.0) - (SHOT_HEIGHT / 2.0);
-			shots[i].color = al_map_rgb(255, 255, 100);
-
-			if (shots[i].dir_x > 0) {
-				shots[i].x = sub->x + SUB_WIDTH;
-			} else {
-				shots[i].x = sub->x - SHOT_WIDTH;
-			}
-
-			sub->weapon.ammo--;
-			sub->weapon.fire_cooldown = SHOT_COOLDOWN;
-			break;
-		}
-	}
-}
-
-
-/**
- * @brief Desenha o objeto como um circulo ou retangulo preenchido.
- */
-void drawDiver(Diver diver) {
-	if (!diver.foe) {
-		al_draw_filled_circle(diver.x, diver.y, 10, diver.color);
-	} else {
-		al_draw_filled_rectangle(diver.x, 
-			diver.y - FOE_HEIGTH / 2, 
-            diver.x + FOE_WIDTH, 
-            diver.y + FOE_HEIGTH / 2, diver.color
-		);
-	}
-
-}
-
-/**
- * @brief Desenha todos os tiros ativos na tela.
- */
-void drawShots(Shot shots[]) {
-	for (int i = 0; i < MAX_SHOTS; i++) {
-		if (shots[i].active) {
-			al_draw_filled_rectangle(
-				shots[i].x,
-				shots[i].y,
-				shots[i].x + SHOT_WIDTH,
-				shots[i].y + SHOT_HEIGHT,
-				shots[i].color
-			);
-		}
-	}
-}
-
-/**
- * @brief Verifica se o objeto ultrapassou completamente os limites laterais da tela.
- */
-int isObjectOutOfBounds(Diver *d) {
-    if (d->dir_x > 0 && d->x > SCREEN_W + 50) {
-        return 1;
-    } else if (d->dir_x < 0 && d->x < -50) {
-        return 1; 
-    }
-    return 0;
-}
-
-/**
  * @brief Desloca um unico objeto horizontalmente.
  */
 void updateDiver(Diver *diver) {
@@ -388,16 +347,6 @@ void updateDiver(Diver *diver) {
 	}
 }
 
-/**
- * @brief Verifica se ocorreu colisao entre dois retangulos alinhados aos eixos.
- */
-int rectCollision(float a_left, float a_top, float a_right, float a_bottom,
-                  float b_left, float b_top, float b_right, float b_bottom) {
-	if (a_right < b_left || a_left > b_right || a_bottom < b_top || a_top > b_bottom) {
-		return 0;
-	}
-	return 1;
-}
 
 /**
  * @brief Verifica se ocorreu colisao entre um submarino e um objeto
@@ -440,6 +389,38 @@ int colisionDetected(Sub s, Diver d) {
 
         return (dx * dx + dy * dy) <= (radius * radius);
     }
+}
+
+
+/**
+ * @brief Dispara um torpedo se o submarino estiver submerso, tiver municao,
+ * nao estiver em cooldown e houver slot livre na tela.
+ */
+void fireShot(Shot shots[], Sub *sub) {
+	// Nao permite disparar na superficie, sem municao ou durante o cooldown
+	if (isAboveSea(sub->y + (SUB_HEIGHT / 2.0f)) || sub->weapon.ammo <= 0 || sub->weapon.fire_cooldown > 0) {
+		return;
+	}
+
+	for (int i = 0; i < MAX_SHOTS; i++) {
+		if (!shots[i].active) {
+			shots[i].active = 1;
+			shots[i].dir_x = sub->facing_dir;
+			shots[i].vel = SHOT_VEL;
+			shots[i].y = sub->y + (SUB_HEIGHT / 2.0f) - (SHOT_HEIGHT / 2.0f);
+			shots[i].color = al_map_rgb(255, 255, 100);
+
+			if (shots[i].dir_x > 0) {
+				shots[i].x = sub->x + SUB_WIDTH;
+			} else {
+				shots[i].x = sub->x - SHOT_WIDTH;
+			}
+
+			sub->weapon.ammo--;
+			sub->weapon.fire_cooldown = SHOT_COOLDOWN_FRAMES;
+			break;
+		}
+	}
 }
 
 /**
@@ -504,47 +485,130 @@ void updateShots(Shot shots[], Diver divers[], int *score) {
 	checkShotCollisions(shots, divers, score);
 }
 
+
 /**
  * @brief Atualiza o oxigenio do submarino conforme sua posicao.
  */
 void updateOxygen(Sub *s) {
     if (isAboveSea(s->y + (SUB_HEIGHT / 2))) {
-        // Reabastece oxigenio gradualmente enquanto estiver na superficie
+        // Reabastece oxigenio gradualmente enquanto estiver na superficie.
         s->oxygen += OXYGEN_RECHARGE / FPS;
 
         if (s->oxygen > MAX_OXYGEN) {
             s->oxygen = MAX_OXYGEN;
         }
     } else {
-        // Consome oxigenio gradualmente enquanto submerso
+        // Consome oxigenio gradualmente enquanto estiver submerso.
         s->oxygen -= OXYGEN_CONSUMPTION / FPS;
-        if (s->oxygen < 0.0) {
-            s->oxygen = 0.0;
+        if (s->oxygen < 0.0f) {
+            s->oxygen = 0.0f;
         }
     }
 }
 
 /**
  * @brief Recarrega uma unidade de municao a cada dois segundos na superficie.
+ *        Se o submarino mergulhar, o progresso parcial da recarga e descartado.
  */
 void updateAmmo(Sub *s) {
-    if (!isAboveSea(s->y + (SUB_HEIGHT / 2.0))) {
-        s->weapon.ammo_recharge = 0;
+    if (!isAboveSea(s->y + (SUB_HEIGHT / 2.0f))) {
+        s->weapon.ammo_recharge_frames = 0;
         return;
     }
 
     if (s->weapon.ammo >= MAX_AMMO) {
         s->weapon.ammo = MAX_AMMO;
-        s->weapon.ammo_recharge = 0;
+        s->weapon.ammo_recharge_frames = 0;
         return;
     }
 
-    s->weapon.ammo_recharge++;
+    s->weapon.ammo_recharge_frames++;
 
-    if (s->weapon.ammo_recharge >= AMMO_RECHARGE) {
+    if (s->weapon.ammo_recharge_frames >= AMMO_RECHARGE_FRAMES) {
         s->weapon.ammo++;
-        s->weapon.ammo_recharge = 0;
+        s->weapon.ammo_recharge_frames = 0;
     }
+}
+
+
+/**
+ * @brief Desenha o fundo azul, a faixa superior cinza e os indicadores da partida.
+ * @param sub Estado atual do submarino para exibir oxigenio e municao.
+ */
+void drawScenario(Sub sub) {
+    al_clear_to_color(SEA_COLOR);   
+    al_draw_filled_rectangle(0, 0, SCREEN_W, SEA_LEVEL, al_map_rgb(70, 70, 70)); 
+
+    char text_score[14];
+    sprintf(text_score, "%d", SCORE);
+    al_draw_text(size_32, al_map_rgb(0, 200, 0), 10, 10, 0, text_score);
+
+	char text_lives[14];
+	ALLEGRO_COLOR cor_vidas = (LIVES <= 1) ? al_map_rgb(255, 90, 90) : al_map_rgb(255, 255, 255);
+	snprintf(text_lives, sizeof(text_lives), "LIVES: %d", LIVES);
+	al_draw_text(size_32, cor_vidas, 240, 10, 0, text_lives);
+
+	char text_ammo[16];
+	ALLEGRO_COLOR cor_municao = (sub.weapon.ammo == 0) ? al_map_rgb(255, 90, 90) : al_map_rgb(255, 230, 100);
+	snprintf(text_ammo, sizeof(text_ammo), "AMMO: %d/%d", sub.weapon.ammo, MAX_AMMO);
+	al_draw_text(size_32, cor_municao, 450, 10, 0, text_ammo);
+
+    // Dimensoes da barra de oxigenio
+    float bar_x = 700.0;
+    float bar_y = 18.0;
+    float bar_w = 220.0;
+    float bar_h = 22.0;
+
+    float ratio = sub.oxygen / MAX_OXYGEN;
+
+    al_draw_filled_rectangle(bar_x, bar_y, bar_x + bar_w, bar_y + bar_h, al_map_rgb(30, 30, 30));
+    al_draw_filled_rectangle(bar_x, bar_y, bar_x + bar_w * ratio, bar_y + bar_h, al_map_rgb(0, 180, 255));
+    al_draw_rectangle(bar_x, bar_y, bar_x + bar_w, bar_y + bar_h, al_map_rgb(255, 255, 255), 1.25);
+}
+
+/**
+ * @brief Desenha o submarino como um retangulo preenchido arredondado.
+ */
+void drawSub(Sub sub) {
+	if (sub.invulnerability > 0 && (sub.invulnerability / 8) % 2 == 0) {
+		return;
+	}
+
+	al_draw_filled_rounded_rectangle(sub.x, sub.y, sub.x+SUB_WIDTH, sub.y+SUB_HEIGHT, SUB_WIDTH/3, SUB_HEIGHT/3, sub.color);
+
+}
+
+/**
+ * @brief Desenha o objeto como um circulo ou retangulo preenchido.
+ */
+void drawDiver(Diver diver) {
+	if (!diver.foe) {
+		al_draw_filled_circle(diver.x, diver.y, 10, diver.color);
+	} else {
+		al_draw_filled_rectangle(diver.x, 
+			diver.y - FOE_HEIGTH / 2, 
+            diver.x + FOE_WIDTH, 
+            diver.y + FOE_HEIGTH / 2, diver.color
+		);
+	}
+
+}
+
+/**
+ * @brief Desenha todos os tiros ativos na tela.
+ */
+void drawShots(Shot shots[]) {
+	for (int i = 0; i < MAX_SHOTS; i++) {
+		if (shots[i].active) {
+			al_draw_filled_rectangle(
+				shots[i].x,
+				shots[i].y,
+				shots[i].x + SHOT_WIDTH,
+				shots[i].y + SHOT_HEIGHT,
+				shots[i].color
+			);
+		}
+	}
 }
 
 void drawGame(Sub sub, Diver divers[], Shot shots[]) {
@@ -555,14 +619,17 @@ void drawGame(Sub sub, Diver divers[], Shot shots[]) {
 	for(int i = 0; i < NUM_DIVERS; i++) {
 		drawDiver(divers[i]);
 	}
-} 
+}
+
 
 void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score, int *playing, int *lives) {
 	updateSub(sub);
 	updateSubCombatState(sub);
 	updateOxygen(sub);
 
-	if (sub->oxygen <= 0.0) {
+	// Encerra imediatamente a atualizacao quando o oxigenio acaba.
+	// O quadro final ainda sera desenhado pela main() apos esta funcao retornar.
+	if (sub->oxygen <= 0.0f) {
 		*playing = 0;
 		return;
 	}
@@ -602,7 +669,137 @@ void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score, 
 		}
 	}
 }
- 
+
+
+/**
+ * @brief Trata o pressionamento das teclas de movimento e disparo.
+ * @param keycode Codigo da tecla pressionada.
+ * @param sub Ponteiro para o submarino controlado pelo jogador.
+ * @param space_held Indica se a tecla ESPACO permanece pressionada.
+ */
+void handleKeyDown(int keycode, Sub *sub, int *space_held) {
+	switch(keycode) {
+		// Tecla W: movimento para cima (no evento de pressionamento).
+		case ALLEGRO_KEY_W:
+			sub->dir_y--;
+			break;
+
+		case ALLEGRO_KEY_S:
+			sub->dir_y++;
+			break;
+
+		case ALLEGRO_KEY_A:
+			sub->dir_x--;
+			break;
+
+		case ALLEGRO_KEY_D:
+			sub->dir_x++;
+			break;
+
+		case ALLEGRO_KEY_SPACE:
+			*space_held = 1;
+			break;
+	}
+}
+
+/**
+ * @brief Trata a liberacao das teclas de movimento e disparo.
+ * @param keycode Codigo da tecla liberada.
+ * @param sub Ponteiro para o submarino controlado pelo jogador.
+ * @param space_held Indica se a tecla ESPACO permanece pressionada.
+ */
+void handleKeyUp(int keycode, Sub *sub, int *space_held) {
+	switch(keycode) {
+		// Tecla W: interrompe a contribuicao da tecla para o movimento.
+		case ALLEGRO_KEY_W:
+			sub->dir_y++;
+			break;
+
+		case ALLEGRO_KEY_S:
+			sub->dir_y--;
+			break;
+
+		case ALLEGRO_KEY_A:
+			sub->dir_x++;
+			break;
+
+		case ALLEGRO_KEY_D:
+			sub->dir_x--;
+			break;
+
+		case ALLEGRO_KEY_SPACE:
+			*space_held = 0;
+			break;
+	}
+}
+
+
+/**
+ * @brief Le o recorde armazenado no arquivo de texto.
+ */
+int loadRecord(void) {
+	int record = 0;
+	FILE *arq = fopen("record.txt", "r");
+
+	if (arq != NULL) {
+		if (fscanf(arq, "%d", &record) != 1) {
+			record = 0;
+		}
+		fclose(arq);
+	}
+
+	return record;
+}
+
+/**
+ * @brief Compara a pontuacao atual com o recorde e atualiza o arquivo quando necessario.
+ */
+int updateRecord(int score, int *record) {
+	int bateu_record = 0;
+
+	if (score > *record) {
+		bateu_record = 1;
+		*record = score;
+
+		FILE *arq = fopen("record.txt", "w");
+		if (arq == NULL) {
+			perror("ERRO! Falha ao escrever no arquivo");
+		} else {
+			fprintf(arq, "%d", *record);
+			fclose(arq);
+		}
+	}
+
+	return bateu_record;
+}
+
+/**
+ * @brief Desenha e apresenta a tela final da partida.
+ */
+void drawEndScreen(int score, int record, int bateu_record) {
+	char linha_principal[50];
+	char linha_secundaria[50];
+
+	al_clear_to_color(al_map_rgb(230, 240, 250));
+
+	if (bateu_record) {
+		snprintf(linha_principal, sizeof(linha_principal), "NEW RECORD!");
+		snprintf(linha_secundaria, sizeof(linha_secundaria), "Score: %d", score);
+	} else {
+		snprintf(linha_principal, sizeof(linha_principal), "Score: %d", score);
+		snprintf(linha_secundaria, sizeof(linha_secundaria), "Record: %d", record);
+	}
+
+	al_draw_text(size_32, al_map_rgb(200, 0, 30), SCREEN_W / 3, SCREEN_H / 2 - 25, 0, linha_principal);
+	al_draw_text(size_32, al_map_rgb(40, 40, 40), SCREEN_W / 3, SCREEN_H / 2 + 20, 0, linha_secundaria);
+
+	// Apresenta a tela final na janela.
+	al_flip_display();
+	al_rest(3);
+}
+
+
+
 /**
  * @brief Inicializa a Allegro e executa o laco principal do jogo.
  *
@@ -613,11 +810,11 @@ void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score, 
  * fechar a janela encerra o laco. Ao terminar, apresenta a tela final.
  *
  * @param argc Quantidade de argumentos de linha de comando (nao usada).
- * @param argv Vetor de argumentos de linha de comando (nao usado).
+ * @param argv Vetor de argumentos de linha de comando (nao usada).
  * @return 0 em caso de encerramento normal, ou -1 em determinadas
  *         falhas de inicializacao.
  */
-int main(int argc, char **argv){
+int main(int argc, char **argv) {
 	srand(time(NULL));
 
 	int i;
@@ -625,34 +822,34 @@ int main(int argc, char **argv){
 	ALLEGRO_DISPLAY *display = NULL;
 	ALLEGRO_EVENT_QUEUE *event_queue = NULL;
 	ALLEGRO_TIMER *timer = NULL;
-   
+
 	// ----------------------- Rotinas de inicializacao -----------------------
-    
+
 	// Inicializa a biblioteca Allegro.
 	if(!al_init()) {
 		fprintf(stderr, "failed to initialize allegro!\n");
 		return -1;
 	}
-	
-    // Inicializa o modulo de primitivas graficas da Allegro.
-    if(!al_init_primitives_addon()){
+
+	// Inicializa o modulo de primitivas graficas da Allegro.
+	if(!al_init_primitives_addon()) {
 		fprintf(stderr, "failed to initialize primitives!\n");
-        return -1;
-    }	
-	
+		return -1;
+	}
+
 	// Inicializa o modulo de carregamento de imagens (ainda nao utilizado).
-	if(!al_init_image_addon()){
+	if(!al_init_image_addon()) {
 		fprintf(stderr, "failed to initialize image module!\n");
 		return -1;
 	}
-   
+
 	// Cria um temporizador que gera eventos a cada 1.0/FPS segundos.
-    timer = al_create_timer(1.0 / FPS);
-    if(!timer) {
+	timer = al_create_timer(1.0 / FPS);
+	if(!timer) {
 		fprintf(stderr, "failed to create timer!\n");
 		return -1;
 	}
- 
+
 	// Cria uma janela de SCREEN_W por SCREEN_H pixels.
 	display = al_create_display(SCREEN_W, SCREEN_H);
 	if(!display) {
@@ -666,7 +863,6 @@ int main(int argc, char **argv){
 		fprintf(stderr, "failed to install keyboard!\n");
 		return -1;
 	}
-	
 
 	// Inicializa o modulo de fontes da Allegro.
 	al_init_font_addon();
@@ -676,22 +872,20 @@ int main(int argc, char **argv){
 		fprintf(stderr, "failed to load tff font module!\n");
 		return -1;
 	}
-	
-	// Carrega novamente uma fonte local de tamanho 32 para uso na tela final.
+
+	// Carrega uma fonte local de tamanho 32 para uso na interface e na tela final.
 	initGlobalVars();
 	if(size_32 == NULL) {
 		fprintf(stderr, "font file does not exist or cannot be accessed!\n");
 	}
 
- 	// Cria a fila de eventos utilizada pelo laco principal.
+	// Cria a fila de eventos utilizada pelo laco principal.
 	event_queue = al_create_event_queue();
 	if(!event_queue) {
 		fprintf(stderr, "failed to create event_queue!\n");
 		al_destroy_display(display);
 		return -1;
 	}
-   
-
 
 	// Registra eventos da janela (por exemplo, o clique no botao de fechar).
 	al_register_event_source(event_queue, al_get_display_event_source(display));
@@ -700,6 +894,7 @@ int main(int argc, char **argv){
 	// Registra eventos de pressionamento e liberacao de teclas.
 	al_register_event_source(event_queue, al_get_keyboard_event_source());
 
+	// Inicializa as estruturas utilizadas durante a partida.
 	Sub sub;
 	initSub(&sub);
 
@@ -715,7 +910,7 @@ int main(int argc, char **argv){
 
 	// Inicia a emissao de eventos periodicos pelo temporizador.
 	al_start_timer(timer);
-	
+
 	int playing = 1;
 	while(playing) {
 		ALLEGRO_EVENT ev;
@@ -724,7 +919,6 @@ int main(int argc, char **argv){
 
 		// A cada evento do temporizador, atualiza e desenha um quadro.
 		if(ev.type == ALLEGRO_EVENT_TIMER) {
-
 			updateGame(&sub, diver, shots, space_held, &SCORE, &playing, &LIVES);
 			drawGame(sub, diver, shots);
 
@@ -740,120 +934,28 @@ int main(int argc, char **argv){
 		else if(ev.type == ALLEGRO_EVENT_DISPLAY_CLOSE) {
 			playing = 0;
 		}
-
-		// Ao pressionar uma tecla, altera a direcao de movimento.
+		// Trata o pressionamento de teclas.
 		else if(ev.type == ALLEGRO_EVENT_KEY_DOWN) {
-
-			switch(ev.keyboard.keycode) {
-			// Tecla W: movimento para cima (no evento de pressionamento).
-				case ALLEGRO_KEY_W:
-					sub.dir_y--;
-				break;
-
-				case ALLEGRO_KEY_S:
-					sub.dir_y++;
-				break;
-
-				case ALLEGRO_KEY_A:
-					sub.dir_x--;
-				break;
-
-				case ALLEGRO_KEY_D:
-					sub.dir_x++;
-				break;
-
-				case ALLEGRO_KEY_SPACE:
-					space_held = 1;
-				break;
-			}
-		}			
-
+			handleKeyDown(ev.keyboard.keycode, &sub, &space_held);
+		}
+		// Trata a liberacao de teclas.
 		else if(ev.type == ALLEGRO_EVENT_KEY_UP) {
-			// Linha auxiliar de depuracao (desabilitada).
-			//printf("\ncodigo tecla: %d", ev.keyboard.keycode);
-
-			switch(ev.keyboard.keycode) {
-			// Tecla W: interrompe a contribuicao da tecla para o movimento.
-				case ALLEGRO_KEY_W:
-					sub.dir_y++;
-				break;
-
-				case ALLEGRO_KEY_S:
-					sub.dir_y--;
-				break;
-
-				case ALLEGRO_KEY_A:
-					sub.dir_x++;
-				break;
-
-				case ALLEGRO_KEY_D:
-					sub.dir_x--;
-				break;
-
-				case ALLEGRO_KEY_SPACE:
-					space_held = 0;
-				break;
-			}
-		}			
-
+			handleKeyUp(ev.keyboard.keycode, &sub, &space_held);
+		}
 	} // Fim do laco principal.
 
+	// Atualiza o recorde e apresenta a tela final.
+	int record = loadRecord();
+	int bateu_record = updateRecord(SCORE, &record);
+	drawEndScreen(SCORE, record, bateu_record);
 
-	// Secao responsavel pela manipulacao do arquivo
-	int record = 0;
-	int bateu_record = 0;
-
-	FILE *arq = fopen("record.txt", "r");
-	if (arq != NULL) {
-		if (fscanf(arq, "%d", &record) != 1) {
-			record = 0;
-		}
-		fclose(arq);
-	}
-
-	if (SCORE > record) {
-		bateu_record = 1;
-		record = SCORE;
-
-		FILE *arq = fopen("record.txt", "w");
-		if (arq == NULL) {
-			perror("ERRO! Falha ao escrever no arquivo");
-		} else {
-			fprintf(arq, "%d", record);
-			fclose(arq);
-		}
-	}
-
-	char linha_principal[50];
-	char linha_secundaria[50];
-
-	al_clear_to_color(al_map_rgb(230, 240, 250));
-
-	if (bateu_record) {
-		snprintf(linha_principal, sizeof(linha_principal), "NEW RECORD!");
-		snprintf(linha_secundaria, sizeof(linha_secundaria), "Score: %d", SCORE);
-	} else {
-		snprintf(linha_principal, sizeof(linha_principal), "Score: %d", SCORE);
-		snprintf(linha_secundaria, sizeof(linha_secundaria), "Record: %d", record);
-	}
-
-	al_draw_text(size_32, al_map_rgb(200, 0, 30), SCREEN_W / 3, SCREEN_H / 2 - 25, 0, linha_principal);
-	al_draw_text(size_32, al_map_rgb(40, 40, 40), SCREEN_W / 3, SCREEN_H / 2 + 20, 0, linha_secundaria);
-
-	
-
-	// Apresenta a tela final na janela.
-	al_flip_display();	
-    al_rest(3);	
-	
- 
+	// Libera os recursos utilizados pelo jogo.
 	if (size_32) {
 		al_destroy_font(size_32);
 	}
 	al_destroy_timer(timer);
-	al_destroy_display(display);
 	al_destroy_event_queue(event_queue);
-   
- 
+	al_destroy_display(display);
+
 	return 0;
 }

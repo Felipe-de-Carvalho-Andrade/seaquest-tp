@@ -12,7 +12,7 @@
 typedef struct Weapon {
 	int fire_cooldown; // Quadros restantes ate o proximo disparo permitido.
 	int ammo;          // Quantidade atual de torpedos disponiveis.
-	int ammo_recharge_frames; // Quadros acumulados para recuperar uma unidade de municao.
+	int ammo_recharge; // Quadros acumulados para recuperar uma unidade de municao.
 } Weapon;
 
 typedef struct Sub {
@@ -31,6 +31,7 @@ typedef struct Diver {
 	float x,y;
 	int dir_x;
 	float vel;
+	float base_vel;
 	int foe;
 	ALLEGRO_COLOR color;
 } Diver;
@@ -98,13 +99,11 @@ float MAX_DIST_COLLISION_DIVER;
 float MAX_DIST_COLLISION_FOE;
 
 
-/* PROTOTIPOS DAS FUNCOES */
-
 /* Inicializacao */
 void initGlobalVars(void);
 void initWeapon(Weapon *weapon);
 void initSub(Sub *sub);
-void initDiver(Diver *diver);
+void initDiver(Diver *diver, int difficulty_level);
 void initShots(Shot shots[]);
 
 /* Funcoes auxiliares */
@@ -119,7 +118,7 @@ void updateSpeed(Sub *s);
 void screenLimit(Sub *s);
 void updateSub(Sub *s);
 void updateSubCombatState(Sub *s);
-void updateDiver(Diver *diver);
+void updateDiver(Diver *diver, int difficulty_level);
 
 /* Colisoes */
 int colisionDetected(Sub s, Diver d);
@@ -127,8 +126,8 @@ int colisionDetected(Sub s, Diver d);
 /* Sistema de armas e tiros */
 void fireShot(Shot shots[], Sub *sub);
 void updateShotMovement(Shot shots[]);
-void checkShotCollisions(Shot shots[], Diver divers[], int *score);
-void updateShots(Shot shots[], Diver divers[], int *score);
+void checkShotCollisions(Shot shots[], Diver divers[], int *score, int *difficulty_level);
+void updateShots(Shot shots[], Diver divers[], int *score, int *difficulty_level);
 
 /* Gerenciamento de recursos */
 void updateOxygen(Sub *s);
@@ -142,8 +141,9 @@ void drawShots(Shot shots[]);
 void drawGame(Sub sub, Diver divers[], Shot shots[]);
 
 /* Atualizacao geral da partida */
-void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing,
-                int *score, int *playing, int *lives);
+void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score, 
+				int *playing, int *lives, int *extra_life, int *difficulty_level,
+				int *divers_rescued, int *next_oxygen_reward);
 
 /* Entrada do teclado */
 void handleKeyDown(int keycode, Sub *sub, int *space_held);
@@ -154,9 +154,15 @@ int loadRecord(void);
 int updateRecord(int score, int *record);
 void drawEndScreen(int score, int record, int bateu_record);
 
+/* Progressao de dificuldade */
+void updateDifficulty(int score, int *difficulty_level);
+float getEnemySpeedMultiplier(int difficulty_level);
+int getEnemySpawnChance(int difficulty_level);
 
+/* Sistema de Recompensas */
+void checkExtraLifeReward(int score, int *lives, int *extra_life);
+void checkOxygenReward(int divers_rescued, Sub *sub, int *next_oxygen_reward);
 
-/* FUNCOES AUXILIARES */
 
 
 /**
@@ -197,8 +203,6 @@ int rectCollision(float a_left, float a_top, float a_right, float a_bottom,
 }
 
 
-/* INICIALIZACAO */
-
 
 /**
  * @brief Inicializa o nivel da superficie, as cores e a fonte global.
@@ -219,7 +223,7 @@ void initGlobalVars() {
 void initWeapon(Weapon *weapon) {
 	weapon->fire_cooldown = 0;
 	weapon->ammo = MAX_AMMO;
-	weapon->ammo_recharge_frames = 0;
+	weapon->ammo_recharge = 0;
 }
 
 /**
@@ -241,7 +245,7 @@ void initSub(Sub *sub) {
 /**
  * @brief Inicializa um unico objeto do oceano.
  */
-void initDiver(Diver *diver) {
+void initDiver(Diver *diver, int difficulty_level) {
 	diver->dir_x = randInt(0, 1) ? 1 : -1;
 
 	if(diver->dir_x == 1) {
@@ -255,11 +259,11 @@ void initDiver(Diver *diver) {
 	int max_y = SCREEN_H - 15;
 
 	diver->y = randInt(min_y, max_y);
-	diver->vel = randInt(1,5);
+	diver->base_vel = (float) randInt(1, 5);
+	diver->vel = diver->base_vel * getEnemySpeedMultiplier(difficulty_level);
 
-	diver->foe = randInt(0,1);
-	
-	diver->color = diver->foe ?  al_map_rgb(255,0,0) : al_map_rgb(255,255,255);
+	diver->foe = randInt(1, 100) <= getEnemySpawnChance(difficulty_level);
+	diver->color = diver->foe ? al_map_rgb(255,0,0) : al_map_rgb(255,255,255);
 }
 
 /**
@@ -339,11 +343,12 @@ void updateSubCombatState(Sub *s) {
 /**
  * @brief Desloca um unico objeto horizontalmente.
  */
-void updateDiver(Diver *diver) {
+void updateDiver(Diver *diver, int difficulty_level) {
+	diver->vel = diver->base_vel * getEnemySpeedMultiplier(difficulty_level);
 	diver->x += diver->dir_x * diver->vel;
 
 	if(isObjectOutOfBounds(diver)) {
-		initDiver(diver);
+		initDiver(diver, difficulty_level);
 	}
 }
 
@@ -398,7 +403,7 @@ int colisionDetected(Sub s, Diver d) {
  */
 void fireShot(Shot shots[], Sub *sub) {
 	// Nao permite disparar na superficie, sem municao ou durante o cooldown
-	if (isAboveSea(sub->y + (SUB_HEIGHT / 2.0f)) || sub->weapon.ammo <= 0 || sub->weapon.fire_cooldown > 0) {
+	if (isAboveSea(sub->y + (SUB_HEIGHT / 2.0)) || sub->weapon.ammo <= 0 || sub->weapon.fire_cooldown > 0) {
 		return;
 	}
 
@@ -407,7 +412,7 @@ void fireShot(Shot shots[], Sub *sub) {
 			shots[i].active = 1;
 			shots[i].dir_x = sub->facing_dir;
 			shots[i].vel = SHOT_VEL;
-			shots[i].y = sub->y + (SUB_HEIGHT / 2.0f) - (SHOT_HEIGHT / 2.0f);
+			shots[i].y = sub->y + (SUB_HEIGHT / 2.0) - (SHOT_HEIGHT / 2.0);
 			shots[i].color = al_map_rgb(255, 255, 100);
 
 			if (shots[i].dir_x > 0) {
@@ -443,7 +448,7 @@ void updateShotMovement(Shot shots[]) {
 /**
  * @brief Verifica colisoes entre tiros ativos e inimigos visiveis na tela.
  */
-void checkShotCollisions(Shot shots[], Diver divers[], int *score) {
+void checkShotCollisions(Shot shots[], Diver divers[], int *score, int *difficulty_level) {
 	for (int i = 0; i < MAX_SHOTS; i++) {
 		if (!shots[i].active) {
 			continue;
@@ -469,7 +474,8 @@ void checkShotCollisions(Shot shots[], Diver divers[], int *score) {
 				if (rectCollision(s_left, s_top, s_right, s_bottom,f_left, f_top, f_right, f_bottom)) {
 					shots[i].active = 0;
 					(*score)++;
-					initDiver(&divers[j]);
+					updateDifficulty(*score, difficulty_level);
+					initDiver(&divers[j], *difficulty_level);
 					break;
 				}
 			}
@@ -480,9 +486,9 @@ void checkShotCollisions(Shot shots[], Diver divers[], int *score) {
 /**
  * @brief Atualiza movimento, limites laterais e colisoes de todos os tiros.
  */
-void updateShots(Shot shots[], Diver divers[], int *score) {
+void updateShots(Shot shots[], Diver divers[], int *score, int *difficulty_level) {
 	updateShotMovement(shots);
-	checkShotCollisions(shots, divers, score);
+	checkShotCollisions(shots, divers, score, difficulty_level);
 }
 
 
@@ -500,8 +506,8 @@ void updateOxygen(Sub *s) {
     } else {
         // Consome oxigenio gradualmente enquanto estiver submerso.
         s->oxygen -= OXYGEN_CONSUMPTION / FPS;
-        if (s->oxygen < 0.0f) {
-            s->oxygen = 0.0f;
+        if (s->oxygen < 0.0) {
+            s->oxygen = 0.0;
         }
     }
 }
@@ -511,23 +517,81 @@ void updateOxygen(Sub *s) {
  *        Se o submarino mergulhar, o progresso parcial da recarga e descartado.
  */
 void updateAmmo(Sub *s) {
-    if (!isAboveSea(s->y + (SUB_HEIGHT / 2.0f))) {
-        s->weapon.ammo_recharge_frames = 0;
+    if (!isAboveSea(s->y + (SUB_HEIGHT / 2.0))) {
+        s->weapon.ammo_recharge = 0;
         return;
     }
 
     if (s->weapon.ammo >= MAX_AMMO) {
         s->weapon.ammo = MAX_AMMO;
-        s->weapon.ammo_recharge_frames = 0;
+        s->weapon.ammo_recharge = 0;
         return;
     }
 
-    s->weapon.ammo_recharge_frames++;
+    s->weapon.ammo_recharge++;
 
-    if (s->weapon.ammo_recharge_frames >= AMMO_RECHARGE_FRAMES) {
+    if (s->weapon.ammo_recharge >= AMMO_RECHARGE_FRAMES) {
         s->weapon.ammo++;
-        s->weapon.ammo_recharge_frames = 0;
+        s->weapon.ammo_recharge = 0;
     }
+}
+
+void updateDifficulty(int score, int *difficulty_level) {
+	if(score >= 45) {
+		*difficulty_level = 4;
+	} else if(score >= 30) {
+		*difficulty_level = 3;
+	} else if(score >= 15) {
+		*difficulty_level = 2;
+	} else {
+		*difficulty_level = 1;
+	}
+}
+
+float getEnemySpeedMultiplier(int difficulty_level) {
+	switch(difficulty_level) {
+		case 2: 
+			return 1.1;
+		case 3: 
+			return 1.2;
+		case 4: 
+			return 1.3;
+		default: 
+			return 1.0;
+	}
+}
+
+int getEnemySpawnChance(int difficulty_level) {
+	switch(difficulty_level) {
+		case 2: return 55;
+		case 3: return 60;
+		case 4: return 65;
+		default: return 50;
+	}
+}
+
+void checkExtraLifeReward(int score, int *lives, int *extra_life) {
+	if(score >= (*extra_life)) {
+		if((*lives) < 5) {
+			(*lives)++;
+		}
+
+		(*extra_life) += 15;
+	}
+}
+
+/**
+ * @brief Concede +25% do oxigenio maximo a cada 5 mergulhadores resgatados,
+ *        sem ultrapassar o limite maximo de oxigenio.
+ */
+void checkOxygenReward(int divers_rescued, Sub *sub, int *next_oxygen_reward) {
+	while (divers_rescued >= (*next_oxygen_reward)) {
+		sub->oxygen += 0.25 * MAX_OXYGEN;
+		if (sub->oxygen > MAX_OXYGEN) {
+			sub->oxygen = (float)MAX_OXYGEN;
+		}
+		(*next_oxygen_reward) += 5;
+	}
 }
 
 
@@ -622,14 +686,16 @@ void drawGame(Sub sub, Diver divers[], Shot shots[]) {
 }
 
 
-void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score, int *playing, int *lives) {
+void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score, 
+				int *playing, int *lives, int *extra_life, int *difficulty_level,
+				int *divers_rescued, int *next_oxygen_reward) {
 	updateSub(sub);
 	updateSubCombatState(sub);
 	updateOxygen(sub);
 
 	// Encerra imediatamente a atualizacao quando o oxigenio acaba.
 	// O quadro final ainda sera desenhado pela main() apos esta funcao retornar.
-	if (sub->oxygen <= 0.0f) {
+	if (sub->oxygen <= 0.0) {
 		*playing = 0;
 		return;
 	}
@@ -640,7 +706,7 @@ void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score, 
 		fireShot(shots, sub);
 	}
 
-	updateShots(shots, divers, score);
+	updateShots(shots, divers, score, difficulty_level);
 
 	if(sub->invulnerability > 0) {
 		sub->invulnerability--;
@@ -648,18 +714,22 @@ void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score, 
 	
 	for(int i = 0; i < NUM_DIVERS; i++) {
 		// Atualiza o objeto
-		updateDiver(&divers[i]);
+		updateDiver(&divers[i], *difficulty_level);
 		
 		// Verifica se houve colisão com o submarino
 		if(colisionDetected(*sub, divers[i])) {
 			if(divers[i].foe == 1 && sub->invulnerability <= 0) {
 				(*lives)--;
 				sub->invulnerability = 120;
-				initDiver(&divers[i]);
+				initDiver(&divers[i], *difficulty_level);
 			} 
 			else if (divers[i].foe == 0) {
 				(*score)++;
-				initDiver(&divers[i]); // Reposiciona o mergulhador resgatado
+				(*divers_rescued)++;
+				updateDifficulty(*score, difficulty_level);
+				checkExtraLifeReward(*score, lives, extra_life);
+				checkOxygenReward(*divers_rescued, sub, next_oxygen_reward);
+				initDiver(&divers[i], *difficulty_level); // Reposiciona o mergulhador resgatado
 			}
 		}
 
@@ -898,9 +968,11 @@ int main(int argc, char **argv) {
 	Sub sub;
 	initSub(&sub);
 
+	int difficulty_level = 1;
+
 	Diver diver[NUM_DIVERS];
 	for(i = 0; i < NUM_DIVERS; i++) {
-		initDiver(&diver[i]);
+		initDiver(&diver[i], difficulty_level);
 	}
 
 	Shot shots[MAX_SHOTS];
@@ -912,6 +984,11 @@ int main(int argc, char **argv) {
 	al_start_timer(timer);
 
 	int playing = 1;
+	
+	int extra_life = 15;
+	int divers_rescued = 0;
+	int next_oxygen_reward = 5;
+
 	while(playing) {
 		ALLEGRO_EVENT ev;
 		// Aguarda o proximo evento e armazena seus dados em ev.
@@ -919,7 +996,8 @@ int main(int argc, char **argv) {
 
 		// A cada evento do temporizador, atualiza e desenha um quadro.
 		if(ev.type == ALLEGRO_EVENT_TIMER) {
-			updateGame(&sub, diver, shots, space_held, &SCORE, &playing, &LIVES);
+			updateGame(&sub, diver, shots, space_held, &SCORE, &playing, &LIVES,
+			           &extra_life, &difficulty_level, &divers_rescued, &next_oxygen_reward);
 			drawGame(sub, diver, shots);
 
 			// Apresenta na janela o quadro que acabou de ser desenhado.

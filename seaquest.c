@@ -55,26 +55,31 @@ const int SCREEN_W = 960;
 const int SCREEN_H = 540;
 
 /* Configuracoes do submarino */
-const int SUB_HEIGHT = 20;
-const int SUB_WIDTH = 80;
+/* Dimensoes de desenho e colisao dos sprites (pixels na tela). */
+const int SUB_HEIGHT = 72;
+const int SUB_WIDTH = 120;
 const float SUB_VEL_ABOVE = 5;
 const float SUB_VEL_SHALLOW = 2.7;
 const float SUB_VEL_SEA = 0.5;
 
 /* Configuracoes dos mergulhadores */
 #define NUM_DIVERS 12
-const int DIVER_WIDTH = 8;
-const int DIVER_HEIGHT = 3;
+const int DIVER_WIDTH = 68;
+const int DIVER_HEIGHT = 36;
 
-/* Dimensoes previstas para inimigos. */
-const int FOE_WIDTH = 32;
-const int FOE_HEIGTH = 14;
+/* Dimensoes do sprite do torpedo inimigo. */
+const int FOE_WIDTH = 64;
+const int FOE_HEIGTH = 28;
 
 /* Configuracoes do sistema de armas */
 #define MAX_SHOTS 2
 
-const int SHOT_WIDTH = 14;
-const int SHOT_HEIGHT = 5;
+const int SHOT_WIDTH = 46;
+const int SHOT_HEIGHT = 18;
+const int HEART_WIDTH = 30;
+const int HEART_HEIGHT = 27;
+const int HEART_GAP = 6;
+const int HUD_HEIGHT = 64;
 const float SHOT_VEL = 6.0;
 const int SHOT_COOLDOWN_FRAMES = 60;
 const int AMMO_RECHARGE_FRAMES = 120; // 2 segundos a 60 FPS.
@@ -95,12 +100,23 @@ int LIVES = 3;
 ALLEGRO_COLOR SEA_COLOR;
 ALLEGRO_COLOR SKY_COLOR;
 ALLEGRO_FONT *size_32;
+
+/* Imagens carregadas uma vez e reutilizadas durante toda a partida. */
+ALLEGRO_BITMAP *background_bitmap = NULL;
+ALLEGRO_BITMAP *sub_bitmap = NULL;
+ALLEGRO_BITMAP *diver_bitmap = NULL;
+ALLEGRO_BITMAP *foe_bitmap = NULL;
+ALLEGRO_BITMAP *fire_bitmap = NULL;
+ALLEGRO_BITMAP *heart_bitmap = NULL;
+
 float MAX_DIST_COLLISION_DIVER;
 float MAX_DIST_COLLISION_FOE;
 
 
 /* Inicializacao */
 void initGlobalVars(void);
+int initAssets(void);
+void destroyAssets(void);
 void initWeapon(Weapon *weapon);
 void initSub(Sub *sub);
 void initDiver(Diver *diver, int difficulty_level);
@@ -141,9 +157,9 @@ void drawShots(Shot shots[]);
 void drawGame(Sub sub, Diver divers[], Shot shots[]);
 
 /* Atualizacao geral da partida */
-void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score, 
+void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score,
 				int *playing, int *lives, int *extra_life, int *difficulty_level,
-				int *divers_rescued, int *next_oxygen_reward);
+				int *divers_rescued, int *oxygen_reward);
 
 /* Entrada do teclado */
 void handleKeyDown(int keycode, Sub *sub, int *space_held);
@@ -161,7 +177,7 @@ int getEnemySpawnChance(int difficulty_level);
 
 /* Sistema de Recompensas */
 void checkExtraLifeReward(int score, int *lives, int *extra_life);
-void checkOxygenReward(int divers_rescued, Sub *sub, int *next_oxygen_reward);
+void checkOxygenReward(int divers_rescued, Sub *sub, int *oxygen_reward);
 
 
 
@@ -183,19 +199,23 @@ int isAboveSea(float pos_y) {
  * @brief Verifica se o objeto ultrapassou completamente os limites laterais da tela.
  */
 int isObjectOutOfBounds(Diver *d) {
-    if (d->dir_x > 0 && d->x > SCREEN_W + 50) {
-        return 1;
-    } else if (d->dir_x < 0 && d->x < -50) {
-        return 1; 
-    }
-    return 0;
+	int width = (d->foe ? FOE_WIDTH : DIVER_WIDTH) / 2.0;
+
+	if (d->dir_x > 0 && d->x - width > SCREEN_W) {
+		return 1;
+	}
+	if (d->dir_x < 0 && d->x + width < 0) {
+		return 1;
+	}
+
+	return 0;
 }
 
 /**
  * @brief Verifica se ocorreu colisao entre dois retangulos alinhados aos eixos.
  */
 int rectCollision(float a_left, float a_top, float a_right, float a_bottom,
-                  float b_left, float b_top, float b_right, float b_bottom) {
+    			float b_left, float b_top, float b_right, float b_bottom) {
 	if (a_right < b_left || a_left > b_right || a_bottom < b_top || a_top > b_bottom) {
 		return 0;
 	}
@@ -206,15 +226,53 @@ int rectCollision(float a_left, float a_top, float a_right, float a_bottom,
 
 /**
  * @brief Inicializa o nivel da superficie, as cores e a fonte global.
- *
- * Define SEA_LEVEL como um sexto da altura da tela, define as cores
- * SEA_COLOR e SKY_COLOR e carrega a fonte "arial.ttf" no tamanho 32.
  */
 void initGlobalVars() {
-	SEA_LEVEL = SCREEN_H/6;
+	/* Linha d'agua aproximada do background fornecido. */
+	SEA_LEVEL = (int)(SCREEN_H * 0.24f);
 	SEA_COLOR = al_map_rgb(0,0,155);
 	SKY_COLOR = al_map_rgb(10,10,10);
-	size_32 = al_load_font("arial.ttf", 32, 1);   
+	size_32 = al_load_font("arial.ttf", 32, 1);
+}
+
+/**
+ * @brief Carrega todos os recursos visuais da pasta assets.
+ */
+int initAssets(void) {
+	background_bitmap = al_load_bitmap("assets/background.jpg");
+	sub_bitmap = al_load_bitmap("assets/sub.png");
+	diver_bitmap = al_load_bitmap("assets/diver.png");
+	foe_bitmap = al_load_bitmap("assets/foe.png");
+	fire_bitmap = al_load_bitmap("assets/fire.png");
+	heart_bitmap = al_load_bitmap("assets/heart.png");
+
+	if (!background_bitmap || !sub_bitmap || !diver_bitmap ||
+		!foe_bitmap || !fire_bitmap || !heart_bitmap) {
+		fprintf(stderr, "Erro ao carregar uma ou mais imagens da pasta assets.\n");
+		destroyAssets();
+		return 0;
+	}
+
+	return 1;
+}
+
+/**
+ * @brief Libera todos os bitmaps carregados por initAssets().
+ */
+void destroyAssets(void) {
+	if (background_bitmap) al_destroy_bitmap(background_bitmap);
+	if (sub_bitmap) al_destroy_bitmap(sub_bitmap);
+	if (diver_bitmap) al_destroy_bitmap(diver_bitmap);
+	if (foe_bitmap) al_destroy_bitmap(foe_bitmap);
+	if (fire_bitmap) al_destroy_bitmap(fire_bitmap);
+	if (heart_bitmap) al_destroy_bitmap(heart_bitmap);
+
+	background_bitmap = NULL;
+	sub_bitmap = NULL;
+	diver_bitmap = NULL;
+	foe_bitmap = NULL;
+	fire_bitmap = NULL;
+	heart_bitmap = NULL;
 }
 
 /**
@@ -230,7 +288,7 @@ void initWeapon(Weapon *weapon) {
  * @brief Inicializa posicao, velocidade, direcoes, oxigenio e cor do submarino.
  */
 void initSub(Sub *sub) {
-	sub->x = 0;
+	sub->x = 20;
 	sub->y = SEA_LEVEL - SUB_HEIGHT/2;
 	sub->vel = SUB_VEL_ABOVE;
 	sub->dir_x = 0;
@@ -246,24 +304,26 @@ void initSub(Sub *sub) {
  * @brief Inicializa um unico objeto do oceano.
  */
 void initDiver(Diver *diver, int difficulty_level) {
+	diver->foe = randInt(1, 100) <= getEnemySpawnChance(difficulty_level);
 	diver->dir_x = randInt(0, 1) ? 1 : -1;
 
-	if(diver->dir_x == 1) {
-		diver->x = -30;
+	int width = diver->foe ? FOE_WIDTH : DIVER_WIDTH;
+	int height = diver->foe ? FOE_HEIGTH : DIVER_HEIGHT;
+
+	if (diver->dir_x > 0) {
+		diver->x = -width / 2.0;
 	} else {
-		diver->x = SCREEN_W + 30;
+		diver->x = SCREEN_W + width / 2.0;
 	}
-	
-	// Surgimento dos objetos no mar com margem de seguranca superior e inferior
-	int min_y = SEA_LEVEL + 20;
-	int max_y = SCREEN_H - 15;
 
-	diver->y = randInt(min_y, max_y);
-	diver->base_vel = (float) randInt(1, 5);
+	int min_y = SEA_LEVEL + height / 2 + 12;
+	int max_y = SCREEN_H - height / 2 - 8;
+
+	diver->y = (float)randInt(min_y, max_y);
+
+	diver->base_vel = (float)randInt(1, 5);
 	diver->vel = diver->base_vel * getEnemySpeedMultiplier(difficulty_level);
-
-	diver->foe = randInt(1, 100) <= getEnemySpawnChance(difficulty_level);
-	diver->color = diver->foe ? al_map_rgb(255,0,0) : al_map_rgb(255,255,255);
+	diver->color = diver->foe ? al_map_rgb(255, 0, 0) : al_map_rgb(255, 255, 255);
 }
 
 /**
@@ -316,7 +376,7 @@ void screenLimit(Sub *s) {
 }
 
 /**
- * @brief Atualiza a posicao do submarino de acordo com o teclado.
+ * @brief Atualiza a posicao do submarino
  */
 void updateSub(Sub *s) {
 	updateSpeed(s);
@@ -357,43 +417,21 @@ void updateDiver(Diver *diver, int difficulty_level) {
  * @brief Verifica se ocorreu colisao entre um submarino e um objeto
  */
 int colisionDetected(Sub s, Diver d) {
-    // Limites do Submarino
-    float sub_left = s.x;
-    float sub_right = s.x + SUB_WIDTH;
-    float sub_top = s.y;
-    float sub_bottom = s.y + SUB_HEIGHT;
+	float sub_left = s.x;
+	float sub_right = s.x + SUB_WIDTH;
+	float sub_top = s.y;
+	float sub_bottom = s.y + SUB_HEIGHT;
 
-    // Diferencia o objeto
-    if (d.foe) {
-        // Inimigo (Retângulo)
-        float obj_left = d.x;
-        float obj_right = d.x + FOE_WIDTH;
-        float obj_top = d.y - FOE_HEIGTH / 2;
-        float obj_bottom = d.y + FOE_HEIGTH / 2;
+	int object_width = d.foe ? FOE_WIDTH : DIVER_WIDTH;
+	int object_height = d.foe ? FOE_HEIGTH : DIVER_HEIGHT;
 
-        return rectCollision(sub_left, sub_top, sub_right, sub_bottom, obj_left, obj_top, obj_right, obj_bottom);
-    } else {
-        // Mergulhador (Círculo)
-        float radius = 10.0;
-        float closest_x = d.x;
+	float object_left = d.x - object_width / 2.0;
+	float object_right = d.x + object_width / 2.0;
+	float object_top = d.y - object_height / 2.0;
+	float object_bottom = d.y + object_height / 2.0;
 
-        if (closest_x < sub_left) 
-			closest_x = sub_left;
-        else if (closest_x > sub_right) 
-			closest_x = sub_right;
-
-        float closest_y = d.y;
-		
-        if (closest_y < sub_top) 
-			closest_y = sub_top;
-        else if (closest_y > sub_bottom) 
-			closest_y = sub_bottom;
-
-        float dx = d.x - closest_x;
-        float dy = d.y - closest_y;
-
-        return (dx * dx + dy * dy) <= (radius * radius);
-    }
+	return rectCollision(sub_left, sub_top, sub_right, sub_bottom,
+	                    object_left, object_top, object_right, object_bottom);
 }
 
 
@@ -461,17 +499,17 @@ void checkShotCollisions(Shot shots[], Diver divers[], int *score, int *difficul
 
 		for (int j = 0; j < NUM_DIVERS; j++) {
 			if (divers[j].foe == 1) {
-				float f_left = divers[j].x;
-				float f_right = divers[j].x + FOE_WIDTH;
-				float f_top = divers[j].y - FOE_HEIGTH / 2;
-				float f_bottom = divers[j].y + FOE_HEIGTH / 2;
+				float f_left = divers[j].x - FOE_WIDTH / 2.0;
+				float f_right = divers[j].x + FOE_WIDTH / 2.0;
+				float f_top = divers[j].y - FOE_HEIGTH / 2.0;
+				float f_bottom = divers[j].y + FOE_HEIGTH / 2.0;
 
 				// So permite atingir inimigos que ja entraram na area visivel
 				if (f_right < 0 || f_left > SCREEN_W) {
 					continue;
 				}
 
-				if (rectCollision(s_left, s_top, s_right, s_bottom,f_left, f_top, f_right, f_bottom)) {
+				if (rectCollision(s_left, s_top, s_right, s_bottom, f_left, f_top, f_right, f_bottom)) {
 					shots[i].active = 0;
 					(*score)++;
 					updateDifficulty(*score, difficulty_level);
@@ -550,29 +588,33 @@ void updateDifficulty(int score, int *difficulty_level) {
 
 float getEnemySpeedMultiplier(int difficulty_level) {
 	switch(difficulty_level) {
-		case 2: 
+		case 2:
 			return 1.1;
-		case 3: 
+		case 3:
 			return 1.2;
-		case 4: 
+		case 4:
 			return 1.3;
-		default: 
+		default:
 			return 1.0;
 	}
 }
 
 int getEnemySpawnChance(int difficulty_level) {
 	switch(difficulty_level) {
-		case 2: return 55;
-		case 3: return 60;
-		case 4: return 65;
-		default: return 50;
+		case 2:
+			return 55;
+		case 3:
+			return 60;
+		case 4:
+			return 65;
+		default:
+			return 50;
 	}
 }
 
 void checkExtraLifeReward(int score, int *lives, int *extra_life) {
-	if(score >= (*extra_life)) {
-		if((*lives) < 5) {
+	while (score >= (*extra_life)) {
+		if ((*lives) < 5) {
 			(*lives)++;
 		}
 
@@ -584,50 +626,61 @@ void checkExtraLifeReward(int score, int *lives, int *extra_life) {
  * @brief Concede +25% do oxigenio maximo a cada 5 mergulhadores resgatados,
  *        sem ultrapassar o limite maximo de oxigenio.
  */
-void checkOxygenReward(int divers_rescued, Sub *sub, int *next_oxygen_reward) {
-	while (divers_rescued >= (*next_oxygen_reward)) {
-		sub->oxygen += 0.25 * MAX_OXYGEN;
-		if (sub->oxygen > MAX_OXYGEN) {
-			sub->oxygen = (float)MAX_OXYGEN;
-		}
-		(*next_oxygen_reward) += 5;
-	}
-}
+void checkOxygenReward(int divers_rescued, Sub *sub, int *oxygen_reward) {
+    if (divers_rescued >= *oxygen_reward) {
+        sub->oxygen += 0.25 * MAX_OXYGEN;
 
+        if (sub->oxygen > MAX_OXYGEN) {
+            sub->oxygen = MAX_OXYGEN;
+        }
+
+        *oxygen_reward += 5;
+    }
+}
 
 /**
  * @brief Desenha o fundo azul, a faixa superior cinza e os indicadores da partida.
  * @param sub Estado atual do submarino para exibir oxigenio e municao.
  */
 void drawScenario(Sub sub) {
-    al_clear_to_color(SEA_COLOR);   
-    al_draw_filled_rectangle(0, 0, SCREEN_W, SEA_LEVEL, al_map_rgb(70, 70, 70)); 
+	al_draw_scaled_bitmap(background_bitmap,
+		0, 0,
+		al_get_bitmap_width(background_bitmap),
+		al_get_bitmap_height(background_bitmap),
+		0, 0, SCREEN_W, SCREEN_H, 0);
 
-    char text_score[14];
-    sprintf(text_score, "%d", SCORE);
-    al_draw_text(size_32, al_map_rgb(0, 200, 0), 10, 10, 0, text_score);
+	al_draw_filled_rectangle(0, 0, SCREEN_W, HUD_HEIGHT, al_map_rgba(24, 32, 46, 225));
 
-	char text_lives[14];
-	ALLEGRO_COLOR cor_vidas = (LIVES <= 1) ? al_map_rgb(255, 90, 90) : al_map_rgb(255, 255, 255);
-	snprintf(text_lives, sizeof(text_lives), "LIVES: %d", LIVES);
-	al_draw_text(size_32, cor_vidas, 240, 10, 0, text_lives);
+	char text_score[16];
+	snprintf(text_score, sizeof(text_score), "%d", SCORE);
+	al_draw_text(size_32, al_map_rgb(0, 230, 35), 10, 13, 0, text_score);
 
-	char text_ammo[16];
-	ALLEGRO_COLOR cor_municao = (sub.weapon.ammo == 0) ? al_map_rgb(255, 90, 90) : al_map_rgb(255, 230, 100);
+	for (int i = 0; i < LIVES && i < 5; i++) {
+		al_draw_scaled_bitmap(heart_bitmap,
+			0, 0,
+			al_get_bitmap_width(heart_bitmap),
+			al_get_bitmap_height(heart_bitmap),
+			205 + i * (HEART_WIDTH + HEART_GAP), 17,
+			HEART_WIDTH, HEART_HEIGHT, 0);
+	}
+
+	char text_ammo[20];
+	ALLEGRO_COLOR ammo_color = (sub.weapon.ammo == 0) ? al_map_rgb(255, 90, 90) : al_map_rgb(255, 230, 100);
 	snprintf(text_ammo, sizeof(text_ammo), "AMMO: %d/%d", sub.weapon.ammo, MAX_AMMO);
-	al_draw_text(size_32, cor_municao, 450, 10, 0, text_ammo);
+	al_draw_text(size_32, ammo_color, 430, 13, 0, text_ammo);
 
-    // Dimensoes da barra de oxigenio
-    float bar_x = 700.0;
-    float bar_y = 18.0;
-    float bar_w = 220.0;
-    float bar_h = 22.0;
+	/* Barra de oxigenio. */
+	float bar_x = 700.0;
+	float bar_y = 19.0;
+	float bar_w = 220.0;
+	float bar_h = 24.0;
+	float ratio = sub.oxygen / (float)MAX_OXYGEN;
+	if (ratio < 0.0) ratio = 0.0;
+	if (ratio > 1.0) ratio = 1.0;
 
-    float ratio = sub.oxygen / MAX_OXYGEN;
-
-    al_draw_filled_rectangle(bar_x, bar_y, bar_x + bar_w, bar_y + bar_h, al_map_rgb(30, 30, 30));
-    al_draw_filled_rectangle(bar_x, bar_y, bar_x + bar_w * ratio, bar_y + bar_h, al_map_rgb(0, 180, 255));
-    al_draw_rectangle(bar_x, bar_y, bar_x + bar_w, bar_y + bar_h, al_map_rgb(255, 255, 255), 1.25);
+	al_draw_filled_rectangle(bar_x, bar_y, bar_x + bar_w, bar_y + bar_h, al_map_rgb(30, 30, 30));
+	al_draw_filled_rectangle(bar_x, bar_y, bar_x + bar_w * ratio, bar_y + bar_h, al_map_rgb(0, 180, 255));
+	al_draw_rectangle(bar_x, bar_y, bar_x + bar_w, bar_y + bar_h, al_map_rgb(255, 255, 255), 1.25f);
 }
 
 /**
@@ -638,24 +691,32 @@ void drawSub(Sub sub) {
 		return;
 	}
 
-	al_draw_filled_rounded_rectangle(sub.x, sub.y, sub.x+SUB_WIDTH, sub.y+SUB_HEIGHT, SUB_WIDTH/3, SUB_HEIGHT/3, sub.color);
-
+	int flags = (sub.facing_dir < 0) ? ALLEGRO_FLIP_HORIZONTAL : 0;
+	al_draw_scaled_bitmap(sub_bitmap,
+		0, 0,
+		al_get_bitmap_width(sub_bitmap),
+		al_get_bitmap_height(sub_bitmap),
+		sub.x, sub.y, SUB_WIDTH, SUB_HEIGHT, flags);
 }
 
 /**
  * @brief Desenha o objeto como um circulo ou retangulo preenchido.
  */
 void drawDiver(Diver diver) {
-	if (!diver.foe) {
-		al_draw_filled_circle(diver.x, diver.y, 10, diver.color);
-	} else {
-		al_draw_filled_rectangle(diver.x, 
-			diver.y - FOE_HEIGTH / 2, 
-            diver.x + FOE_WIDTH, 
-            diver.y + FOE_HEIGTH / 2, diver.color
-		);
-	}
+	ALLEGRO_BITMAP *sprite = diver.foe ? foe_bitmap : diver_bitmap;
+	int sprite_width = diver.foe ? FOE_WIDTH : DIVER_WIDTH;
+	int sprite_height = diver.foe ? FOE_HEIGTH : DIVER_HEIGHT;
 
+	/* Os sprites de mergulhador e torpedo de origem apontam para a esquerda. */
+	int flags = (diver.dir_x > 0) ? ALLEGRO_FLIP_HORIZONTAL : 0;
+
+	al_draw_scaled_bitmap(sprite,
+		0, 0,
+		al_get_bitmap_width(sprite),
+		al_get_bitmap_height(sprite),
+		diver.x - sprite_width / 2.0,
+		diver.y - sprite_height / 2.0,
+		sprite_width, sprite_height, flags);
 }
 
 /**
@@ -663,38 +724,39 @@ void drawDiver(Diver diver) {
  */
 void drawShots(Shot shots[]) {
 	for (int i = 0; i < MAX_SHOTS; i++) {
-		if (shots[i].active) {
-			al_draw_filled_rectangle(
-				shots[i].x,
-				shots[i].y,
-				shots[i].x + SHOT_WIDTH,
-				shots[i].y + SHOT_HEIGHT,
-				shots[i].color
-			);
+		if (!shots[i].active) {
+			continue;
 		}
+
+		int flags = (shots[i].dir_x < 0) ? ALLEGRO_FLIP_HORIZONTAL : 0;
+		al_draw_scaled_bitmap(fire_bitmap,
+			0, 0,
+			al_get_bitmap_width(fire_bitmap),
+			al_get_bitmap_height(fire_bitmap),
+			shots[i].x, shots[i].y,
+			SHOT_WIDTH, SHOT_HEIGHT, flags);
 	}
 }
 
 void drawGame(Sub sub, Diver divers[], Shot shots[]) {
 	drawScenario(sub);
-	drawSub(sub);
-	drawShots(shots);
-			
-	for(int i = 0; i < NUM_DIVERS; i++) {
+
+	for (int i = 0; i < NUM_DIVERS; i++) {
 		drawDiver(divers[i]);
 	}
+
+	drawShots(shots);
+	drawSub(sub);
 }
 
 
-void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score, 
+void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score,
 				int *playing, int *lives, int *extra_life, int *difficulty_level,
-				int *divers_rescued, int *next_oxygen_reward) {
+				int *divers_rescued, int *oxygen_reward) {
 	updateSub(sub);
 	updateSubCombatState(sub);
 	updateOxygen(sub);
 
-	// Encerra imediatamente a atualizacao quando o oxigenio acaba.
-	// O quadro final ainda sera desenhado pela main() apos esta funcao retornar.
 	if (sub->oxygen <= 0.0) {
 		*playing = 0;
 		return;
@@ -707,6 +769,7 @@ void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score,
 	}
 
 	updateShots(shots, divers, score, difficulty_level);
+	checkExtraLifeReward(*score, lives, extra_life);
 
 	if(sub->invulnerability > 0) {
 		sub->invulnerability--;
@@ -722,13 +785,13 @@ void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score,
 				(*lives)--;
 				sub->invulnerability = 120;
 				initDiver(&divers[i], *difficulty_level);
-			} 
+			}
 			else if (divers[i].foe == 0) {
 				(*score)++;
 				(*divers_rescued)++;
 				updateDifficulty(*score, difficulty_level);
 				checkExtraLifeReward(*score, lives, extra_life);
-				checkOxygenReward(*divers_rescued, sub, next_oxygen_reward);
+				checkOxygenReward(*divers_rescued, sub, oxygen_reward);
 				initDiver(&divers[i], *difficulty_level); // Reposiciona o mergulhador resgatado
 			}
 		}
@@ -876,8 +939,8 @@ void drawEndScreen(int score, int record, int bateu_record) {
  * Inicializa os modulos graficos, o temporizador, a janela, o teclado
  * e a fila de eventos. Cria um Sub e os objetos do oceano. A cada evento
  * do timer, desenha o cenario, atualiza as posicoes e apresenta o quadro.
- * As teclas W, A, S e D controlam a direcao; SPACE dispara torpedos;
- * fechar a janela encerra o laco. Ao terminar, apresenta a tela final.
+ * As teclas W, A, S e D controlam a direcao por eventos de pressionamento
+ * e liberacao; SPACE dispara torpedos. Ao terminar, apresenta a tela final.
  *
  * @param argc Quantidade de argumentos de linha de comando (nao usada).
  * @param argv Vetor de argumentos de linha de comando (nao usada).
@@ -885,6 +948,8 @@ void drawEndScreen(int score, int record, int bateu_record) {
  *         falhas de inicializacao.
  */
 int main(int argc, char **argv) {
+	(void)argc;
+	(void)argv;
 	srand(time(NULL));
 
 	int i;
@@ -907,7 +972,7 @@ int main(int argc, char **argv) {
 		return -1;
 	}
 
-	// Inicializa o modulo de carregamento de imagens (ainda nao utilizado).
+	// Inicializa o modulo de carregamento de imagens PNG/JPEG.
 	if(!al_init_image_addon()) {
 		fprintf(stderr, "failed to initialize image module!\n");
 		return -1;
@@ -943,10 +1008,19 @@ int main(int argc, char **argv) {
 		return -1;
 	}
 
-	// Carrega uma fonte local de tamanho 32 para uso na interface e na tela final.
+	// Carrega a fonte e inicializa as configuracoes globais.
 	initGlobalVars();
 	if(size_32 == NULL) {
 		fprintf(stderr, "font file does not exist or cannot be accessed!\n");
+		return -1;
+	}
+
+	// Carrega imagens uma unica vez; os caminhos sao relativos a pasta do projeto.
+	if (!initAssets()) {
+		al_destroy_font(size_32);
+		al_destroy_display(display);
+		al_destroy_timer(timer);
+		return -1;
 	}
 
 	// Cria a fila de eventos utilizada pelo laco principal.
@@ -987,7 +1061,7 @@ int main(int argc, char **argv) {
 	
 	int extra_life = 15;
 	int divers_rescued = 0;
-	int next_oxygen_reward = 5;
+	int oxygen_reward = 5;
 
 	while(playing) {
 		ALLEGRO_EVENT ev;
@@ -997,7 +1071,7 @@ int main(int argc, char **argv) {
 		// A cada evento do temporizador, atualiza e desenha um quadro.
 		if(ev.type == ALLEGRO_EVENT_TIMER) {
 			updateGame(&sub, diver, shots, space_held, &SCORE, &playing, &LIVES,
-			           &extra_life, &difficulty_level, &divers_rescued, &next_oxygen_reward);
+			           &extra_life, &difficulty_level, &divers_rescued, &oxygen_reward);
 			drawGame(sub, diver, shots);
 
 			// Apresenta na janela o quadro que acabou de ser desenhado.
@@ -1028,6 +1102,7 @@ int main(int argc, char **argv) {
 	drawEndScreen(SCORE, record, bateu_record);
 
 	// Libera os recursos utilizados pelo jogo.
+	destroyAssets();
 	if (size_32) {
 		al_destroy_font(size_32);
 	}

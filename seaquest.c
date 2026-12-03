@@ -5,6 +5,8 @@
 #include <allegro5/allegro_ttf.h>
 #include <allegro5/allegro_primitives.h>
 #include <allegro5/allegro_image.h>
+#include <allegro5/allegro_audio.h>
+#include <allegro5/allegro_acodec.h>
 #include <math.h>
 #include <time.h>
 
@@ -23,17 +25,14 @@ typedef struct Sub {
 	int facing_dir;    // Direcao horizontal para onde o submarino esta apontando (1 ou -1).
 	float oxygen;
 	int invulnerability;
-	ALLEGRO_COLOR color;
 	Weapon weapon;
 } Sub;
 
 typedef struct Diver {
 	float x,y;
 	int dir_x;
-	float vel;
 	float base_vel;
 	int foe;
-	ALLEGRO_COLOR color;
 } Diver;
 
 typedef struct Shot {
@@ -41,8 +40,25 @@ typedef struct Shot {
 	float vel;
 	int dir_x;
 	int active;
-	ALLEGRO_COLOR color;
 } Shot;
+
+typedef struct Explosion {
+	float x, y;        
+	float size;        
+	int timer;        
+	int active;
+} Explosion;
+
+typedef struct Boss {
+	int active;
+	float x, y;        // Centro do chefe na tela.
+	float base_y;      // Altura em torno da qual o chefe oscila.
+	float phase;       // Fase do movimento senoidal vertical.
+	int dir_x;
+	int hp;            // Vida restante do chefe.
+	int hit_flash;     // Quadros restantes do efeito visual de dano.
+	int next_score;    // Pontuacao necessaria para o proximo chefe aparecer.
+} Boss;
 
 
 
@@ -56,26 +72,26 @@ const int SCREEN_H = 540;
 
 /* Configuracoes do submarino */
 /* Dimensoes de desenho e colisao dos sprites (pixels na tela). */
-const int SUB_HEIGHT = 72;
-const int SUB_WIDTH = 120;
+const int SUB_HEIGHT = 60;
+const int SUB_WIDTH = 100;
 const float SUB_VEL_ABOVE = 5;
 const float SUB_VEL_SHALLOW = 2.7;
 const float SUB_VEL_SEA = 0.5;
 
 /* Configuracoes dos mergulhadores */
 #define NUM_DIVERS 12
-const int DIVER_WIDTH = 68;
-const int DIVER_HEIGHT = 36;
+const int DIVER_WIDTH = 56;
+const int DIVER_HEIGHT = 30;
 
 /* Dimensoes do sprite do torpedo inimigo. */
-const int FOE_WIDTH = 64;
-const int FOE_HEIGTH = 28;
+const int FOE_WIDTH = 54;
+const int FOE_HEIGTH = 24;
 
 /* Configuracoes do sistema de armas */
 #define MAX_SHOTS 2
 
-const int SHOT_WIDTH = 46;
-const int SHOT_HEIGHT = 18;
+const int SHOT_WIDTH = 40;
+const int SHOT_HEIGHT = 16;
 const int HEART_WIDTH = 30;
 const int HEART_HEIGHT = 27;
 const int HEART_GAP = 6;
@@ -90,6 +106,21 @@ const int MAX_OXYGEN = 12;
 const float OXYGEN_CONSUMPTION = 1.0;
 const float OXYGEN_RECHARGE = 2.0;
 
+/* Configuracoes das explosoes */
+#define MAX_EXPLOSIONS 8
+const int EXPLOSION_FRAMES = 30;
+
+/* Configuracoes do chefe */
+const int BOSS_WIDTH = 150;
+const int BOSS_HEIGHT = 80;
+const int BOSS_MAX_HP = 3;
+const int BOSS_SCORE_INTERVAL = 20; 
+const int BOSS_REWARD = 5;
+const int BOSS_AMPLITUDE = 50;      // Oscilacao vertical
+const int BOSS_HIT_FLASH_FRAMES = 6;
+const float BOSS_VEL = 2.0;
+const float BOSS_PHASE_STEP = 0.04;
+
 
 /* Altura da faixa superior da tela e pontuacao corrente. */
 int SEA_LEVEL;
@@ -97,20 +128,25 @@ int SCORE = 0;
 int LIVES = 3;
 
 /* Configuracoes Globais */
-ALLEGRO_COLOR SEA_COLOR;
-ALLEGRO_COLOR SKY_COLOR;
 ALLEGRO_FONT *size_32;
 
-/* Imagens carregadas uma vez e reutilizadas durante toda a partida. */
+/* Imagens */
 ALLEGRO_BITMAP *background_bitmap = NULL;
 ALLEGRO_BITMAP *sub_bitmap = NULL;
 ALLEGRO_BITMAP *diver_bitmap = NULL;
 ALLEGRO_BITMAP *foe_bitmap = NULL;
+ALLEGRO_BITMAP *boss_bitmap = NULL;
 ALLEGRO_BITMAP *fire_bitmap = NULL;
 ALLEGRO_BITMAP *heart_bitmap = NULL;
 
-float MAX_DIST_COLLISION_DIVER;
-float MAX_DIST_COLLISION_FOE;
+/* Sons */
+int AUDIO_ENABLED = 0;
+ALLEGRO_SAMPLE *snd_shot = NULL;
+ALLEGRO_SAMPLE *snd_rescue = NULL;
+ALLEGRO_SAMPLE *snd_explosion = NULL;
+ALLEGRO_SAMPLE *snd_gameover = NULL;
+ALLEGRO_SAMPLE *snd_boss = NULL;
+ALLEGRO_SAMPLE *snd_music = NULL;
 
 
 /* Inicializacao */
@@ -121,6 +157,8 @@ void initWeapon(Weapon *weapon);
 void initSub(Sub *sub);
 void initDiver(Diver *diver, int difficulty_level);
 void initShots(Shot shots[]);
+void initExplosions(Explosion explosions[]);
+void initBoss(Boss *boss);
 
 /* Funcoes auxiliares */
 int randInt(int min, int max);
@@ -142,8 +180,10 @@ int colisionDetected(Sub s, Diver d);
 /* Sistema de armas e tiros */
 void fireShot(Shot shots[], Sub *sub);
 void updateShotMovement(Shot shots[]);
-void checkShotCollisions(Shot shots[], Diver divers[], int *score, int *difficulty_level);
-void updateShots(Shot shots[], Diver divers[], int *score, int *difficulty_level);
+void checkShotCollisions(Shot shots[], Diver divers[], Boss *boss, Explosion explosions[],
+						 int *score, int *difficulty_level);
+void updateShots(Shot shots[], Diver divers[], Boss *boss, Explosion explosions[],
+				 int *score, int *difficulty_level);
 
 /* Gerenciamento de recursos */
 void updateOxygen(Sub *s);
@@ -154,12 +194,12 @@ void drawScenario(Sub sub);
 void drawSub(Sub sub);
 void drawDiver(Diver diver);
 void drawShots(Shot shots[]);
-void drawGame(Sub sub, Diver divers[], Shot shots[]);
+void drawGame(Sub sub, Diver divers[], Shot shots[], Boss boss, Explosion explosions[]);
 
 /* Atualizacao geral da partida */
-void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score,
-				int *playing, int *lives, int *extra_life, int *difficulty_level,
-				int *divers_rescued, int *oxygen_reward);
+void updateGame(Sub *sub, Diver divers[], Shot shots[], Boss *boss, Explosion explosions[],
+				int firing, int *score, int *playing, int *lives, int *extra_life,
+				int *difficulty_level, int *divers_rescued, int *oxygen_reward);
 
 /* Entrada do teclado */
 void handleKeyDown(int keycode, Sub *sub, int *space_held);
@@ -178,6 +218,23 @@ int getEnemySpawnChance(int difficulty_level);
 /* Sistema de Recompensas */
 void checkExtraLifeReward(int score, int *lives, int *extra_life);
 void checkOxygenReward(int divers_rescued, Sub *sub, int *oxygen_reward);
+/* Sons */
+void playSound(ALLEGRO_SAMPLE *sample);
+void playMusic(ALLEGRO_SAMPLE *sample);
+
+/* Explosoes */
+void startExplosion(Explosion explosions[], float x, float y, float size);
+void updateExplosions(Explosion explosions[]);
+void drawExplosions(Explosion explosions[]);
+
+/* Chefe */
+void spawnBoss(Boss *boss);
+void updateBoss(Boss *boss, int score);
+int bossCollision(Sub s, Boss b);
+void drawBoss(Boss boss);
+
+/* Animacao final */
+void playEndAnimation(Sub sub, Diver divers[], Shot shots[], Boss boss, Explosion explosions[]);
 
 
 
@@ -230,29 +287,36 @@ int rectCollision(float a_left, float a_top, float a_right, float a_bottom,
 void initGlobalVars() {
 	/* Linha d'agua aproximada do background fornecido. */
 	SEA_LEVEL = (int)(SCREEN_H * 0.24f);
-	SEA_COLOR = al_map_rgb(0,0,155);
-	SKY_COLOR = al_map_rgb(10,10,10);
-	size_32 = al_load_font("arial.ttf", 32, 1);
+	size_32 = al_load_font("assets/fonts/arial.ttf", 32, 1);
 }
 
 /**
  * @brief Carrega todos os recursos visuais da pasta assets.
  */
 int initAssets(void) {
-	background_bitmap = al_load_bitmap("assets/background.jpg");
-	sub_bitmap = al_load_bitmap("assets/sub.png");
-	diver_bitmap = al_load_bitmap("assets/diver.png");
-	foe_bitmap = al_load_bitmap("assets/foe.png");
-	fire_bitmap = al_load_bitmap("assets/fire.png");
-	heart_bitmap = al_load_bitmap("assets/heart.png");
+	background_bitmap = al_load_bitmap("assets/images/background.jpg");
+	sub_bitmap = al_load_bitmap("assets/images/sub.png");
+	diver_bitmap = al_load_bitmap("assets/images/diver.png");
+	foe_bitmap = al_load_bitmap("assets/images/foe.png");
+	boss_bitmap = al_load_bitmap("assets/images/boss.png");
+	fire_bitmap = al_load_bitmap("assets/images/fire.png");
+	heart_bitmap = al_load_bitmap("assets/images/heart.png");
 
 	if (!background_bitmap || !sub_bitmap || !diver_bitmap ||
-		!foe_bitmap || !fire_bitmap || !heart_bitmap) {
+		!foe_bitmap || !boss_bitmap || !fire_bitmap || !heart_bitmap) {
 		fprintf(stderr, "Erro ao carregar uma ou mais imagens da pasta assets.\n");
 		destroyAssets();
 		return 0;
 	}
 
+	if (AUDIO_ENABLED) {
+		snd_shot = al_load_sample("assets/sounds/shot.wav");
+		snd_rescue = al_load_sample("assets/sounds/rescue.wav");
+		snd_explosion = al_load_sample("assets/sounds/explosion.wav");
+		snd_gameover = al_load_sample("assets/sounds/gameover.wav");
+		snd_boss = al_load_sample("assets/sounds/boss.wav");
+		snd_music = al_load_sample("assets/sounds/music.wav");
+	}
 	return 1;
 }
 
@@ -264,15 +328,29 @@ void destroyAssets(void) {
 	if (sub_bitmap) al_destroy_bitmap(sub_bitmap);
 	if (diver_bitmap) al_destroy_bitmap(diver_bitmap);
 	if (foe_bitmap) al_destroy_bitmap(foe_bitmap);
+	if (boss_bitmap) al_destroy_bitmap(boss_bitmap);
 	if (fire_bitmap) al_destroy_bitmap(fire_bitmap);
 	if (heart_bitmap) al_destroy_bitmap(heart_bitmap);
+	if (snd_shot) al_destroy_sample(snd_shot);
+	if (snd_rescue) al_destroy_sample(snd_rescue);
+	if (snd_explosion) al_destroy_sample(snd_explosion);
+	if (snd_gameover) al_destroy_sample(snd_gameover);
+	if (snd_boss) al_destroy_sample(snd_boss);
+	if (snd_music) al_destroy_sample(snd_music);
 
 	background_bitmap = NULL;
 	sub_bitmap = NULL;
 	diver_bitmap = NULL;
 	foe_bitmap = NULL;
+	boss_bitmap = NULL;
 	fire_bitmap = NULL;
 	heart_bitmap = NULL;
+	snd_shot = NULL;
+	snd_rescue = NULL;
+	snd_explosion = NULL;
+	snd_gameover = NULL;
+	snd_boss = NULL;
+	snd_music = NULL;
 }
 
 /**
@@ -297,7 +375,6 @@ void initSub(Sub *sub) {
 	initWeapon(&sub->weapon);
 	sub->oxygen = MAX_OXYGEN;
 	sub->invulnerability = 0;
-	sub->color = al_map_rgb(230, 230, 0);
 }
 
 /**
@@ -322,8 +399,6 @@ void initDiver(Diver *diver, int difficulty_level) {
 	diver->y = (float)randInt(min_y, max_y);
 
 	diver->base_vel = (float)randInt(1, 5);
-	diver->vel = diver->base_vel * getEnemySpeedMultiplier(difficulty_level);
-	diver->color = diver->foe ? al_map_rgb(255, 0, 0) : al_map_rgb(255, 255, 255);
 }
 
 /**
@@ -336,7 +411,6 @@ void initShots(Shot shots[]) {
 		shots[i].y = 0;
 		shots[i].vel = SHOT_VEL;
 		shots[i].dir_x = 1;
-		shots[i].color = al_map_rgb(255, 255, 100);
 	}
 }
 
@@ -404,8 +478,8 @@ void updateSubCombatState(Sub *s) {
  * @brief Desloca um unico objeto horizontalmente.
  */
 void updateDiver(Diver *diver, int difficulty_level) {
-	diver->vel = diver->base_vel * getEnemySpeedMultiplier(difficulty_level);
-	diver->x += diver->dir_x * diver->vel;
+	float vel = diver->base_vel * getEnemySpeedMultiplier(difficulty_level);
+	diver->x += diver->dir_x * vel;
 
 	if(isObjectOutOfBounds(diver)) {
 		initDiver(diver, difficulty_level);
@@ -451,7 +525,6 @@ void fireShot(Shot shots[], Sub *sub) {
 			shots[i].dir_x = sub->facing_dir;
 			shots[i].vel = SHOT_VEL;
 			shots[i].y = sub->y + (SUB_HEIGHT / 2.0) - (SHOT_HEIGHT / 2.0);
-			shots[i].color = al_map_rgb(255, 255, 100);
 
 			if (shots[i].dir_x > 0) {
 				shots[i].x = sub->x + SUB_WIDTH;
@@ -461,6 +534,7 @@ void fireShot(Shot shots[], Sub *sub) {
 
 			sub->weapon.ammo--;
 			sub->weapon.fire_cooldown = SHOT_COOLDOWN_FRAMES;
+			playSound(snd_shot);
 			break;
 		}
 	}
@@ -486,7 +560,8 @@ void updateShotMovement(Shot shots[]) {
 /**
  * @brief Verifica colisoes entre tiros ativos e inimigos visiveis na tela.
  */
-void checkShotCollisions(Shot shots[], Diver divers[], int *score, int *difficulty_level) {
+void checkShotCollisions(Shot shots[], Diver divers[], Boss *boss, Explosion explosions[],
+						 int *score, int *difficulty_level) {
 	for (int i = 0; i < MAX_SHOTS; i++) {
 		if (!shots[i].active) {
 			continue;
@@ -513,8 +588,37 @@ void checkShotCollisions(Shot shots[], Diver divers[], int *score, int *difficul
 					shots[i].active = 0;
 					(*score)++;
 					updateDifficulty(*score, difficulty_level);
+					startExplosion(explosions, divers[j].x, divers[j].y, 40);
 					initDiver(&divers[j], *difficulty_level);
 					break;
+				}
+			}
+		}
+
+		if (shots[i].active && boss->active) {
+			float b_left = boss->x - BOSS_WIDTH / 2.0;
+			float b_right = boss->x + BOSS_WIDTH / 2.0;
+			float b_top = boss->y - BOSS_HEIGHT / 2.0;
+			float b_bottom = boss->y + BOSS_HEIGHT / 2.0;
+
+			if (b_right < 0 || b_left > SCREEN_W) {
+				continue;
+			}
+
+			if (rectCollision(s_left, s_top, s_right, s_bottom, b_left, b_top, b_right, b_bottom)) {
+				shots[i].active = 0;
+				boss->hp--;
+				boss->hit_flash = BOSS_HIT_FLASH_FRAMES;
+
+				if (boss->hp <= 0) {
+					boss->active = 0;
+					*score += BOSS_REWARD;
+					boss->next_score = *score + BOSS_SCORE_INTERVAL;
+					updateDifficulty(*score, difficulty_level);
+					startExplosion(explosions, boss->x, boss->y, 110);
+				} else {
+					float hit_x = (shots[i].dir_x > 0) ? s_right : s_left;
+					startExplosion(explosions, hit_x, s_top + SHOT_HEIGHT / 2.0, 25);
 				}
 			}
 		}
@@ -524,9 +628,10 @@ void checkShotCollisions(Shot shots[], Diver divers[], int *score, int *difficul
 /**
  * @brief Atualiza movimento, limites laterais e colisoes de todos os tiros.
  */
-void updateShots(Shot shots[], Diver divers[], int *score, int *difficulty_level) {
+void updateShots(Shot shots[], Diver divers[], Boss *boss, Explosion explosions[],
+				 int *score, int *difficulty_level) {
 	updateShotMovement(shots);
-	checkShotCollisions(shots, divers, score, difficulty_level);
+	checkShotCollisions(shots, divers, boss, explosions, score, difficulty_level);
 }
 
 
@@ -639,6 +744,144 @@ void checkOxygenReward(int divers_rescued, Sub *sub, int *oxygen_reward) {
 }
 
 /**
+ * @brief Toca o som relacionado a ação.
+ */
+void playSound(ALLEGRO_SAMPLE *sample) {
+	if (AUDIO_ENABLED && sample != NULL) {
+		al_play_sample(sample, 1.0, 0.0, 1.0, ALLEGRO_PLAYMODE_ONCE, NULL);
+	}
+}
+
+/**
+ * @brief Toca a musica de fundo.
+ */
+void playMusic(ALLEGRO_SAMPLE *sample) {
+	if (AUDIO_ENABLED && sample != NULL) {
+		al_play_sample(sample, 0.4, 0.0, 1.0, ALLEGRO_PLAYMODE_LOOP, NULL);
+	}
+}
+
+/**
+ * @brief Inicializa todas as explosoes.
+ */
+void initExplosions(Explosion explosions[]) {
+	for (int i = 0; i < MAX_EXPLOSIONS; i++) {
+		explosions[i].active = 0;
+		explosions[i].x = 0;
+		explosions[i].y = 0;
+		explosions[i].size = 0;
+		explosions[i].timer = 0;
+	}
+}
+
+/**
+ * @brief Dispara uma explosao.
+ */
+void startExplosion(Explosion explosions[], float x, float y, float size) {
+	for (int i = 0; i < MAX_EXPLOSIONS; i++) {
+		if (!explosions[i].active) {
+			explosions[i].active = 1;
+			explosions[i].x = x;
+			explosions[i].y = y;
+			explosions[i].size = size;
+			explosions[i].timer = EXPLOSION_FRAMES;
+			playSound(snd_explosion);
+			return;
+		}
+	}
+}
+
+/**
+ * @brief Atualiza a animacao das explosoes.
+ */
+void updateExplosions(Explosion explosions[]) {
+	for (int i = 0; i < MAX_EXPLOSIONS; i++) {
+		if (explosions[i].active) {
+			explosions[i].timer--;
+
+			if (explosions[i].timer <= 0) {
+				explosions[i].active = 0;
+			}
+		}
+	}
+}
+
+/**
+ * @brief Inicializa o chefe.
+ */
+void initBoss(Boss *boss) {
+	boss->active = 0;
+	boss->x = 0;
+	boss->y = 0;
+	boss->base_y = 0;
+	boss->phase = 0;
+	boss->dir_x = 1;
+	boss->hp = 0;
+	boss->hit_flash = 0;
+	boss->next_score = BOSS_SCORE_INTERVAL;
+}
+
+/**
+ * @brief Faz o chefe entrar na tela por um dos lados, em uma profundidade aleatoria.
+ */
+void spawnBoss(Boss *boss) {
+	int min_y = SEA_LEVEL + BOSS_HEIGHT / 2 + BOSS_AMPLITUDE + 12;
+	int max_y = SCREEN_H - BOSS_HEIGHT / 2 - BOSS_AMPLITUDE - 8;
+
+	boss->active = 1;
+	boss->hp = BOSS_MAX_HP;
+	boss->hit_flash = 0;
+	boss->phase = 0;
+	boss->base_y = (float)randInt(min_y, max_y);
+	boss->y = boss->base_y;
+	boss->dir_x = randInt(0, 1) ? 1 : -1;
+
+	if (boss->dir_x > 0) {
+		boss->x = -BOSS_WIDTH / 2.0;
+	} else {
+		boss->x = SCREEN_W + BOSS_WIDTH / 2.0;
+	}
+
+	playSound(snd_boss);
+}
+
+/**
+ * @brief Faz o chefe aparecer quando a pontuacao for atingida e atualiza seu movimento:
+ */
+void updateBoss(Boss *boss, int score) {
+	if (!boss->active) {
+		if (score >= boss->next_score) {
+			spawnBoss(boss);
+		}
+		return;
+	}
+
+	boss->x += boss->dir_x * BOSS_VEL;
+
+	if (boss->dir_x > 0 && boss->x >= SCREEN_W - BOSS_WIDTH / 2.0) {
+		boss->dir_x = -1;
+	} else if (boss->dir_x < 0 && boss->x <= BOSS_WIDTH / 2.0) {
+		boss->dir_x = 1;
+	}
+
+	// Movimento senoidal vertical
+	boss->phase += BOSS_PHASE_STEP;
+	boss->y = boss->base_y + BOSS_AMPLITUDE * sinf(boss->phase);
+
+	if (boss->hit_flash > 0) {
+		boss->hit_flash--;
+	}
+}
+
+/**
+ * @brief Verifica se ocorreu colisao entre o submarino e o chefe.
+ */
+int bossCollision(Sub s, Boss b) {
+	return rectCollision(s.x, s.y, s.x + SUB_WIDTH, s.y + SUB_HEIGHT,
+			b.x - BOSS_WIDTH / 2.0, b.y - BOSS_HEIGHT / 2.0,
+			b.x + BOSS_WIDTH / 2.0, b.y + BOSS_HEIGHT / 2.0);
+}
+/**
  * @brief Desenha o fundo azul, a faixa superior cinza e os indicadores da partida.
  * @param sub Estado atual do submarino para exibir oxigenio e municao.
  */
@@ -738,26 +981,96 @@ void drawShots(Shot shots[]) {
 	}
 }
 
-void drawGame(Sub sub, Diver divers[], Shot shots[]) {
+/**
+ * @brief Desenha o chefe.
+ */
+void drawBoss(Boss boss) {
+	if (!boss.active) {
+		return;
+	}
+
+	int flags = (boss.dir_x > 0) ? ALLEGRO_FLIP_HORIZONTAL : 0;
+	ALLEGRO_COLOR tint = (boss.hit_flash > 0) ? al_map_rgb(255, 90, 90) : al_map_rgb(255, 255, 255);
+
+	al_draw_tinted_scaled_bitmap(boss_bitmap, tint,
+		0, 0,
+		al_get_bitmap_width(boss_bitmap),
+		al_get_bitmap_height(boss_bitmap),
+		boss.x - BOSS_WIDTH / 2.0,
+		boss.y - BOSS_HEIGHT / 2.0,
+		BOSS_WIDTH, BOSS_HEIGHT, flags);
+
+	/* Barra de vida acima do chefe. */
+	float bar_x = boss.x - BOSS_WIDTH / 2.0;
+	float bar_y = boss.y - BOSS_HEIGHT / 2.0 - 14;
+	float ratio = (float)boss.hp / BOSS_MAX_HP;
+	if (ratio < 0.0) ratio = 0.0;
+
+	al_draw_filled_rectangle(bar_x, bar_y, bar_x + BOSS_WIDTH, bar_y + 8, al_map_rgb(30, 30, 30));
+	al_draw_filled_rectangle(bar_x, bar_y, bar_x + BOSS_WIDTH * ratio, bar_y + 8, al_map_rgb(220, 30, 30));
+	al_draw_rectangle(bar_x, bar_y, bar_x + BOSS_WIDTH, bar_y + 8, al_map_rgb(255, 255, 255), 1.0f);
+}
+
+/**
+ * @brief Desenha as explosoes ativas como circulos que crescem e desaparecem.
+ */
+void drawExplosions(Explosion explosions[]) {
+	for (int i = 0; i < MAX_EXPLOSIONS; i++) {
+		if (!explosions[i].active) {
+			continue;
+		}
+
+		float progress = 1.0f - (float)explosions[i].timer / EXPLOSION_FRAMES;
+		int alpha = (int)(255 * (1.0f - progress));
+		float radius = explosions[i].size * (0.3f + 0.7f * progress);
+
+		al_draw_filled_circle(explosions[i].x, explosions[i].y, radius,
+							  al_map_rgba(255, 120, 0, alpha));
+		al_draw_filled_circle(explosions[i].x, explosions[i].y, radius * 0.6f,
+							  al_map_rgba(255, 230, 100, alpha));
+		al_draw_circle(explosions[i].x, explosions[i].y, radius * 1.25f,
+					   al_map_rgba(255, 255, 255, alpha), 2.0f);
+	}
+}
+
+void drawGame(Sub sub, Diver divers[], Shot shots[], Boss boss, Explosion explosions[]) {
 	drawScenario(sub);
 
 	for (int i = 0; i < NUM_DIVERS; i++) {
 		drawDiver(divers[i]);
 	}
 
+	drawBoss(boss);
 	drawShots(shots);
 	drawSub(sub);
+	drawExplosions(explosions);
+}
+
+/**
+ * @brief Mostra a situacao final do submarino por 2 segundos, animando as explosoes.
+ */
+void playEndAnimation(Sub sub, Diver divers[], Shot shots[], Boss boss, Explosion explosions[]) {
+	sub.invulnerability = 0; // Mantem o submarino visivel durante a animacao.
+
+	for (int frame = 0; frame < 2 * FPS; frame++) {
+		updateExplosions(explosions);
+		drawGame(sub, divers, shots, boss, explosions);
+		al_flip_display();
+		al_rest(1.0 / FPS);
+	}
 }
 
 
-void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score,
-				int *playing, int *lives, int *extra_life, int *difficulty_level,
-				int *divers_rescued, int *oxygen_reward) {
+void updateGame(Sub *sub, Diver divers[], Shot shots[], Boss *boss, Explosion explosions[],
+				int firing, int *score, int *playing, int *lives, int *extra_life,
+				int *difficulty_level, int *divers_rescued, int *oxygen_reward) {
 	updateSub(sub);
 	updateSubCombatState(sub);
 	updateOxygen(sub);
+	updateExplosions(explosions);
 
 	if (sub->oxygen <= 0.0) {
+		startExplosion(explosions, sub->x + SUB_WIDTH / 2.0, sub->y + SUB_HEIGHT / 2.0, 70);
 		*playing = 0;
 		return;
 	}
@@ -768,27 +1081,31 @@ void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score,
 		fireShot(shots, sub);
 	}
 
-	updateShots(shots, divers, score, difficulty_level);
+	updateShots(shots, divers, boss, explosions, score, difficulty_level);
 	checkExtraLifeReward(*score, lives, extra_life);
 
 	if(sub->invulnerability > 0) {
 		sub->invulnerability--;
 	}
-	
+
+	updateBoss(boss, *score);
+
 	for(int i = 0; i < NUM_DIVERS; i++) {
 		// Atualiza o objeto
 		updateDiver(&divers[i], *difficulty_level);
-		
+
 		// Verifica se houve colisão com o submarino
 		if(colisionDetected(*sub, divers[i])) {
 			if(divers[i].foe == 1 && sub->invulnerability <= 0) {
 				(*lives)--;
 				sub->invulnerability = 120;
+				startExplosion(explosions, divers[i].x, divers[i].y, 50);
 				initDiver(&divers[i], *difficulty_level);
 			}
 			else if (divers[i].foe == 0) {
 				(*score)++;
 				(*divers_rescued)++;
+				playSound(snd_rescue);
 				updateDifficulty(*score, difficulty_level);
 				checkExtraLifeReward(*score, lives, extra_life);
 				checkOxygenReward(*divers_rescued, sub, oxygen_reward);
@@ -799,6 +1116,17 @@ void updateGame(Sub *sub, Diver divers[], Shot shots[], int firing, int *score,
 		if((*lives) == 0) {
 			*playing = 0;
 			break;
+		}
+	}
+
+	// Colisao com o chefe: custa uma vida e concede invulnerabilidade temporaria.
+	if (*playing && boss->active && sub->invulnerability <= 0 && bossCollision(*sub, *boss)) {
+		(*lives)--;
+		sub->invulnerability = 120;
+		startExplosion(explosions, sub->x + SUB_WIDTH / 2.0, sub->y + SUB_HEIGHT / 2.0, 60);
+
+		if ((*lives) <= 0) {
+			*playing = 0;
 		}
 	}
 }
@@ -1008,6 +1336,12 @@ int main(int argc, char **argv) {
 		return -1;
 	}
 
+	// Inicializa o audio. Se falhar, o jogo continua sem sons.
+	if(al_install_audio() && al_init_acodec_addon() && al_reserve_samples(8)) {
+		AUDIO_ENABLED = 1;
+	} else {
+		fprintf(stderr, "audio indisponivel; o jogo continuara sem sons.\n");
+	}
 	// Carrega a fonte e inicializa as configuracoes globais.
 	initGlobalVars();
 	if(size_32 == NULL) {
@@ -1051,11 +1385,20 @@ int main(int argc, char **argv) {
 
 	Shot shots[MAX_SHOTS];
 	initShots(shots);
+	
+	Boss boss;
+	initBoss(&boss);
+
+	Explosion explosions[MAX_EXPLOSIONS];
+	initExplosions(explosions);
 
 	int space_held = 0;
 
 	// Inicia a emissao de eventos periodicos pelo temporizador.
 	al_start_timer(timer);
+
+	// Inicia a musica de fundo (em loop ate o fim da partida).
+	playMusic(snd_music);
 
 	int playing = 1;
 	
@@ -1070,16 +1413,18 @@ int main(int argc, char **argv) {
 
 		// A cada evento do temporizador, atualiza e desenha um quadro.
 		if(ev.type == ALLEGRO_EVENT_TIMER) {
-			updateGame(&sub, diver, shots, space_held, &SCORE, &playing, &LIVES,
+			updateGame(&sub, diver, shots, &boss, explosions, space_held, &SCORE, &playing, &LIVES,
 			           &extra_life, &difficulty_level, &divers_rescued, &oxygen_reward);
-			drawGame(sub, diver, shots);
+			drawGame(sub, diver, shots, boss, explosions);
 
 			// Apresenta na janela o quadro que acabou de ser desenhado.
 			al_flip_display();
 
 			// Se o jogo terminou por colisao ou oxigenio, mostra a situacao final por 2 segundos.
 			if (!playing) {
-				al_rest(2);
+				al_stop_samples(); // Interrompe a musica antes do som de game over.
+				playSound(snd_gameover);
+				playEndAnimation(sub, diver, shots, boss, explosions);
 			}
 		}
 		// Fecha a partida caso a janela seja encerrada.
